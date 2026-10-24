@@ -2,14 +2,16 @@
 
 Aegis is a policy-enforcing wallet prototype for AI agents. Its differentiator is the **Decision Passport**: a deterministic, hash-linked receipt that captures the policy snapshot, proposed action, decision trace, and optional Adaptive Risk Engine (ARE) assessment hash. The account contract—not an LLM or API response—remains the execution authority.
 
+**Live demo:** [AEGIS dashboard](https://aegis.boiz-prakhar.workers.dev) · Base Sepolia testnet
+
 ## Repository
 
 - `packages/kit`: policy schemas/evaluator, Decision Passport verification, ARE scoring, and the permissionless.js adapter.
 - `packages/sim-core`: seeded, deterministic policy simulation.
 - `apps/worker`: Hono API for auth, wallet enrollment, transfer preparation, agent registration, gateway preflight, approvals, passports, and simulation.
 - `contracts`: ERC-4337 v0.7 smart account and deterministic factory.
-- `apps/dashboard`: current React + TypeScript product dashboard. Use this directory for the Cloudflare Pages deployment.
-- `packages/web`: separate frontend package; it is not the current Cloudflare Pages dashboard target.
+- `apps/dashboard`: current React + TypeScript product dashboard, deployed as the `aegis` Cloudflare Worker.
+- `packages/web`: separate frontend package; it is not the current Cloudflare deployment target.
 
 ## Quick checks
 
