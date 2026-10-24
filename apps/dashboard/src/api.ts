@@ -55,6 +55,13 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     payload = await response.json().catch(() => undefined);
   } else {
     payload = await response.text().catch(() => "");
+    if (response.ok) {
+      throw new ApiError(
+        `The API returned HTTP ${response.status} with ${contentType || "no content type"} instead of JSON. Check that the deployed aegis Worker routes /api/* through its AEGIS_API service binding to the Hono aegis-api Worker.`,
+        502,
+        payload,
+      );
+    }
   }
 
   if (!response.ok) {

@@ -14,6 +14,7 @@ import { Security } from "./pages/Security";
 import { Arena } from "./pages/Arena";
 import { Settings } from "./pages/Settings";
 import { Link } from "./router";
+import { Alert } from "./ui";
 
 function SessionLoading() {
   return (
@@ -40,7 +41,7 @@ function ProtectedPage({ children }: { children: ReactNode }) {
 }
 
 function Application() {
-  const { authStatus } = useAppData();
+  const { authStatus, authError } = useAppData();
   const { path, navigate } = useRouter();
 
   useEffect(() => {
@@ -53,6 +54,20 @@ function Application() {
   }, [authStatus, path, navigate]);
 
   if (authStatus === "loading") return <SessionLoading />;
+  if (authError && authStatus === "unauthenticated" && path !== "/") {
+    return (
+      <main className="auth-page">
+        <section className="auth-card" role="alert">
+          <p className="eyebrow">AEGIS API UNAVAILABLE</p>
+          <h1>Workspace could not connect</h1>
+          <Alert>{authError}</Alert>
+          <button className="button button-secondary" type="button" onClick={() => window.location.reload()}>
+            Retry connection
+          </button>
+        </section>
+      </main>
+    );
+  }
   if (path === "/") return <Landing />;
   if (authStatus === "unauthenticated") return <Login />;
   if (path === "/login") return <SessionLoading />;

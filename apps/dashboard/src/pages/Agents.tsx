@@ -15,7 +15,21 @@ interface CreateAgentBody {
   agentCredential: string;
 }
 
-function CreateAgentDialog({ open, onClose, wallets }: { open: boolean; onClose: () => void; wallets: Array<{ id: string; address: string; deployment_status?: string | null }> }) {
+const AGENT_ENROLLMENT_HINTS: Record<string, string> = {
+  AEGIS_ACCOUNT_NOT_DEPLOYED: "Deploy the selected smart wallet on Base Sepolia before enrolling an agent.",
+  SESSION_KEY_NOT_ACTIVE: "This session key is not active on the selected wallet. The owner must authorize it on-chain first.",
+  SESSION_KEY_AUTHORIZATION_FAILED: "The authorization transaction did not succeed. Check the transaction on BaseScan and try again with a successful KeyAdded transaction.",
+  SESSION_KEY_AUTHORIZATION_NOT_FINAL: "The authorization is not confirmed deeply enough yet. Wait for at least five Base Sepolia confirmations, then retry.",
+  KEY_ADDED_EVENT_NOT_FOUND: "That transaction does not contain a KeyAdded event for this wallet and session key.",
+  ONCHAIN_OWNER_MISMATCH: "The selected wallet's on-chain owner does not match its enrolled owner. Resolve that mismatch before adding an agent.",
+};
+
+function agentEnrollmentError(error: unknown): string {
+  const message = errorMessage(error);
+  return AGENT_ENROLLMENT_HINTS[message] ?? message;
+}
+
+function CreateAgentDialog({ open, onClose, onCreated, wallets }: { open: boolean; onClose: () => void; onCreated: () => Promise<void>; wallets: Array<{ id: string; address: string; deployment_status?: string | null }> }) {
   const { refresh } = useAppData();
   const [walletId, setWalletId] = useState("");
   const [name, setName] = useState("");
@@ -85,6 +99,7 @@ function CreateAgentDialog({ open, onClose, wallets }: { open: boolean; onClose:
         body: JSON.stringify(body),
       });
       setCreated(response.agent);
+      await onCreated();
     } catch (requestError) {
       if (requestError instanceof ApiError && requestError.status === 400 && requestError.payload && typeof requestError.payload === "object") {
         const payload = requestError.payload as { issues?: Array<{ path?: string[]; message?: string }>; error?: string };
@@ -93,7 +108,7 @@ function CreateAgentDialog({ open, onClose, wallets }: { open: boolean; onClose:
         }
         setError(payload.error ?? errorMessage(requestError));
       } else {
-        setError(errorMessage(requestError));
+        setError(agentEnrollmentError(requestError));
       }
     } finally {
       setBusy(false);
@@ -152,15 +167,20 @@ function CreateAgentDialog({ open, onClose, wallets }: { open: boolean; onClose:
                 <label>Agent name<input value={name} onChange={(event) => setName(event.target.value)} maxLength={80} autoFocus required placeholder="Research agent" /></label>
                 <label>Execution profile<select value={profile} onChange={(event) => setProfile(event.target.value === "scripted-adaptive" ? "scripted-adaptive" : "scripted-safe")}><option value="scripted-safe">Careful · scripted safe</option><option value="scripted-adaptive">Adaptive · scripted adaptive</option></select><span className="field-help">Model selection is not supported by the current agent enrollment API.</span></label>
               </>}
-              {step === 1 && <>
-                <p className="muted">Choose a deployed Base Sepolia smart wallet. Each agent is attached to one wallet.</p>
-                {deployableWallets.length === 0 ? <Alert kind="info">No deployed wallet is available. Deploy a wallet before enrolling an agent.</Alert> : (
-                  <label>Smart wallet<select value={walletId} onChange={(event) => setWalletId(event.target.value)} required>{deployableWallets.map((wallet) => <option key={wallet.id} value={wallet.id}>{truncateMiddle(wallet.address, 10, 8)}</option>)}</select></label>
-                )}
+                {step === 1 && <>
+                  <p className="muted">Choose a deployed Base Sepolia smart wallet. Each agent is attached to one wallet.</p>
+                  {deployableWallets.length === 0 ? (
+                    <Alert kind="info">
+                      No deployed wallet is available. Create and deploy one on Base Sepolia before enrolling an agent. <Link to="/wallets" className="text-button">Open Wallets</Link>
+                    </Alert>
+                  ) : (
+                    <label>Smart wallet<select value={walletId} onChange={(event) => setWalletId(event.target.value)} required>{deployableWallets.map((wallet) => <option key={wallet.id} value={wallet.id}>{truncateMiddle(wallet.address, 10, 8)}</option>)}</select></label>
+                  )}
                 {walletId && deployableWallets.find((wallet) => wallet.id === walletId) && <div className="wizard-summary"><span>NETWORK</span><strong>Base Sepolia · 84532</strong><code>{deployableWallets.find((wallet) => wallet.id === walletId)?.address}</code></div>}
               </>}
               {step === 2 && <>
                 <p className="muted">The session public key must already be authorized by the wallet owner. Never paste a private key here.</p>
+                <Alert kind="info">This step verifies an existing owner-authorized <code>KeyAdded</code> transaction; it does not create or authorize a session key. The API still requires the wallet to be deployed, the key to be active, and the transaction to have at least five confirmations.</Alert>
                 <label>Session public address<input value={keyAddress} onChange={(event) => setKeyAddress(event.target.value)} placeholder="0x…" pattern="^0x[0-9a-fA-F]{40}$" spellCheck={false} autoComplete="off" required /></label>
                 <label>Confirmed KeyAdded transaction<input value={txHash} onChange={(event) => setTxHash(event.target.value)} placeholder="0x…" pattern="^0x[0-9a-fA-F]{64}$" spellCheck={false} autoComplete="off" required /><span className="field-help">The API verifies the on-chain authorization event and confirmation depth before enrollment.</span></label>
               </>}
@@ -289,6 +309,7 @@ export function Agents() {
       <CreateAgentDialog
         open={createFor !== null}
         onClose={() => setCreateFor(null)}
+        onCreated={loadAgents}
         wallets={wallets.map((wallet) => ({ id: wallet.id, address: wallet.address, deployment_status: wallet.deployment_status ?? wallet.deploymentStatus ?? null }))}
       />
     </div>

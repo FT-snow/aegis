@@ -1,12 +1,22 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { createWalletClient, custom, getAddress, isAddress, type Address, type EIP1193Provider } from "viem";
+import { baseSepolia } from "viem/chains";
 import { ApiError, apiRequest, errorMessage, formatAtomic, parseUnits, shortAddress } from "../api";
 import type { Agent, Wallet } from "../types";
 import { useAppData } from "../appdata";
 import { Alert, CopyButton, Empty, ErrorBlock, Loading, Modal, PageHeader, Panel, StatusBadge } from "../ui";
 import { Link } from "../router";
-import { bytesToHexUtf8, explorerAddressUrl, formatTimestamp, truncateMiddle } from "../format";
+import { explorerAddressUrl, formatTimestamp, truncateMiddle } from "../format";
+
+declare global {
+  interface Window {
+    ethereum?: EIP1193Provider;
+  }
+}
 
 type SignPath = "injected" | "external";
+type ConnectionState = "checking" | "unavailable" | "disconnected" | "connecting" | "connected" | "wrong-network";
+type WalletFlowState = "idle" | "requesting-challenge" | "awaiting-signature" | "signing" | "verifying" | "verified";
 
 interface ChallengeResponse {
   challengeId: string;
@@ -15,6 +25,11 @@ interface ChallengeResponse {
   walletAddress: string;
   factory: string;
   expiresAt: number;
+}
+
+interface PendingChallenge extends ChallengeResponse {
+  ownerAddress: Address;
+  salt: string;
 }
 
 interface EnrollResponse {
@@ -26,6 +41,47 @@ const FAUCETS = [
   { name: "Alchemy Base Sepolia faucet", url: "https://www.alchemy.com/faucets/base-sepolia" },
   { name: "Circle testnet faucet (USDC)", url: "https://faucet.circle.com" },
 ];
+
+function createInjectedWalletClient(provider: EIP1193Provider) {
+  return createWalletClient({ chain: baseSepolia, transport: custom(provider) });
+}
+
+function rpcErrorCode(error: unknown): number | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (!current || typeof current !== "object") return null;
+    const code = Reflect.get(current, "code");
+    if (typeof code === "number") return code;
+    current = Reflect.get(current, "cause");
+  }
+  return null;
+}
+
+function walletErrorMessage(error: unknown): string {
+  switch (rpcErrorCode(error)) {
+    case 4001:
+      return "The request was declined in your wallet. Approve it to continue.";
+    case 4100:
+      return "The wallet has not authorized this account. Reconnect and try again.";
+    case 4902:
+      return "Base Sepolia could not be added to the wallet. Add the network manually, then reconnect.";
+    default:
+      return errorMessage(error);
+  }
+}
+
+async function switchToBaseSepolia(client: ReturnType<typeof createInjectedWalletClient>): Promise<number> {
+  try {
+    await client.switchChain({ id: baseSepolia.id });
+  } catch (error) {
+    if (rpcErrorCode(error) !== 4902) throw error;
+    await client.addChain({ chain: baseSepolia });
+    await client.switchChain({ id: baseSepolia.id });
+  }
+  const chainId = await client.getChainId();
+  if (chainId !== baseSepolia.id) throw new Error("Switch your wallet to Base Sepolia (84532) to continue.");
+  return chainId;
+}
 
 function deploymentLabel(status: string | null | undefined): { text: string; group: "good" | "warn" | "bad" } {
   switch (status) {
@@ -42,40 +98,141 @@ function deploymentLabel(status: string | null | undefined): { text: string; gro
 
 function CreateWalletDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { refresh } = useAppData();
-  const [ownerAddress, setOwnerAddress] = useState("");
+  const [connectedAddress, setConnectedAddress] = useState<Address | null>(null);
+  const [walletChainId, setWalletChainId] = useState<number | null>(null);
+  const [connectionState, setConnectionState] = useState<ConnectionState>("checking");
+  const [manualOwnerMode, setManualOwnerMode] = useState(false);
+  const [manualOwnerAddress, setManualOwnerAddress] = useState("");
   const [salt, setSalt] = useState("0");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [challenge, setChallenge] = useState<ChallengeResponse | null>(null);
+  const [challenge, setChallenge] = useState<PendingChallenge | null>(null);
   const [signature, setSignature] = useState("");
   const [signPath, setSignPath] = useState<SignPath | null>(null);
   const [created, setCreated] = useState<EnrollResponse["wallet"] | null>(null);
-  const hasInjected = typeof window !== "undefined" && typeof (window as { ethereum?: unknown }).ethereum === "object";
+  const hasInjected = typeof window !== "undefined" && Boolean(window.ethereum);
+  const ownerAddress = manualOwnerMode ? manualOwnerAddress : connectedAddress ?? "";
+
+  function clearChallenge() {
+    setChallenge(null);
+    setSignature("");
+    setSignPath(null);
+    setFlowState("idle");
+  }
+
+  const [flowState, setFlowState] = useState<WalletFlowState>("idle");
+
+  useEffect(() => {
+    if (!open) return;
+    const provider = window.ethereum;
+    if (!provider) {
+      setConnectionState("unavailable");
+      return;
+    }
+
+    let active = true;
+    const client = createInjectedWalletClient(provider);
+    setConnectionState("checking");
+
+    const syncConnection = async () => {
+      try {
+        const [accounts, chainId] = await Promise.all([client.getAddresses(), client.getChainId()]);
+        if (!active) return;
+        const address = accounts[0] ? getAddress(accounts[0]) : null;
+        setConnectedAddress(address);
+        setWalletChainId(chainId);
+        setConnectionState(!address ? "disconnected" : chainId === baseSepolia.id ? "connected" : "wrong-network");
+      } catch {
+        if (!active) return;
+        setConnectedAddress(null);
+        setWalletChainId(null);
+        setConnectionState("disconnected");
+      }
+    };
+
+    const onAccountsChanged = (accounts: Address[]) => {
+      const address = accounts[0] ? getAddress(accounts[0]) : null;
+      setConnectedAddress(address);
+      clearChallenge();
+      if (!address) {
+        setConnectionState("disconnected");
+        return;
+      }
+      void client.getChainId().then((chainId) => {
+        if (!active) return;
+        setWalletChainId(chainId);
+        setConnectionState(chainId === baseSepolia.id ? "connected" : "wrong-network");
+      }).catch(() => {
+        if (!active) return;
+        setWalletChainId(null);
+        setConnectionState("disconnected");
+      });
+    };
+
+    const onChainChanged = (chainIdHex: string) => {
+      const chainId = Number.parseInt(chainIdHex, 16);
+      const validChainId = Number.isSafeInteger(chainId) ? chainId : null;
+      setWalletChainId(validChainId);
+      setConnectionState((current) => {
+        if (current === "unavailable" || current === "disconnected" || current === "checking") return current;
+        return validChainId === baseSepolia.id ? "connected" : "wrong-network";
+      });
+      clearChallenge();
+    };
+
+    const onDisconnect = () => {
+      setConnectedAddress(null);
+      setWalletChainId(null);
+      setConnectionState("disconnected");
+      clearChallenge();
+    };
+
+    void syncConnection();
+    provider.on("accountsChanged", onAccountsChanged);
+    provider.on("chainChanged", onChainChanged);
+    provider.on("disconnect", onDisconnect);
+    return () => {
+      active = false;
+      provider.removeListener("accountsChanged", onAccountsChanged);
+      provider.removeListener("chainChanged", onChainChanged);
+      provider.removeListener("disconnect", onDisconnect);
+    };
+  }, [open]);
 
   async function connectOwner() {
     setError("");
+    const provider = window.ethereum;
+    if (!provider) {
+      setError("No browser wallet was detected. Use the advanced external-owner option instead.");
+      setConnectionState("unavailable");
+      return;
+    }
+    setConnectionState("connecting");
     try {
-      const ethereum = (window as { ethereum?: { request(args: { method: string; params?: unknown[] }): Promise<unknown> } }).ethereum;
-      if (!ethereum) throw new Error("No browser wallet was detected. Enter the owner address and sign externally instead.");
-      const accounts = await ethereum.request({ method: "eth_requestAccounts" });
-      if (!Array.isArray(accounts) || typeof accounts[0] !== "string") throw new Error("Unlock your wallet and choose an owner account.");
-      const chainId = await ethereum.request({ method: "eth_chainId" });
-      if (chainId !== "0x14a34") {
-        await ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x14a34" }] });
-      }
-      setOwnerAddress(accounts[0]);
+      const client = createInjectedWalletClient(provider);
+      const accounts = await client.requestAddresses();
+      if (!accounts[0]) throw new Error("Unlock your wallet and select an owner account.");
+      const currentChainId = await client.getChainId();
+      const chainId = currentChainId === baseSepolia.id ? currentChainId : await switchToBaseSepolia(client);
+      const address = getAddress(accounts[0]);
+      setConnectedAddress(address);
+      setWalletChainId(chainId);
+      setConnectionState("connected");
+      setManualOwnerMode(false);
+      setManualOwnerAddress("");
+      clearChallenge();
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Could not connect the owner wallet.");
+      setConnectionState(connectedAddress ? (walletChainId === baseSepolia.id ? "connected" : "wrong-network") : "disconnected");
+      setError(walletErrorMessage(requestError));
     }
   }
 
   function reset() {
-    setOwnerAddress("");
+    setManualOwnerMode(false);
+    setManualOwnerAddress("");
     setSalt("0");
     setError("");
-    setChallenge(null);
-    setSignature("");
-    setSignPath(null);
+    clearChallenge();
     setCreated(null);
     setBusy(false);
   }
@@ -90,16 +247,29 @@ function CreateWalletDialog({ open, onClose }: { open: boolean; onClose: () => v
     event.preventDefault();
     setError("");
     setBusy(true);
+    setFlowState("requesting-challenge");
     try {
-      const chainId = 84532;
+      if (!isAddress(ownerAddress)) throw new Error("Connect an owner wallet or enter a valid owner address.");
+      const normalizedOwner = getAddress(ownerAddress);
+      const normalizedSalt = salt.trim() === "" ? "0" : salt.trim();
+      if (!manualOwnerMode) {
+        const provider = window.ethereum;
+        if (!provider || !connectedAddress) throw new Error("Connect the owner wallet, or use the advanced external-owner option.");
+        const client = createInjectedWalletClient(provider);
+        const [accounts, chainId] = await Promise.all([client.getAddresses(), client.getChainId()]);
+        if (chainId !== baseSepolia.id) throw new Error("Switch your connected wallet to Base Sepolia (84532) before requesting a challenge.");
+        if (!accounts[0] || getAddress(accounts[0]) !== normalizedOwner) throw new Error("The connected wallet account changed. Reconnect and request a new challenge.");
+      }
       const response = await apiRequest<ChallengeResponse>("/wallets/challenge", {
         method: "POST",
-        body: JSON.stringify({ ownerAddress: ownerAddress.trim(), chainId, salt: salt.trim() === "" ? "0" : salt.trim() }),
+        body: JSON.stringify({ ownerAddress: normalizedOwner, chainId: baseSepolia.id, salt: normalizedSalt }),
       });
-      setChallenge(response);
-      setSignPath(hasInjected ? "injected" : "external");
+      setChallenge({ ...response, ownerAddress: normalizedOwner, salt: normalizedSalt });
+      setSignature("");
+      setFlowState("awaiting-signature");
     } catch (requestError) {
       setError(errorMessage(requestError));
+      setFlowState("idle");
     } finally {
       setBusy(false);
     }
@@ -109,19 +279,29 @@ function CreateWalletDialog({ open, onClose }: { open: boolean; onClose: () => v
     if (!challenge) return;
     setError("");
     setBusy(true);
+    setFlowState("signing");
     try {
-      const ethereum = (window as { ethereum?: { request(args: { method: string; params?: unknown[] }): Promise<unknown> } }).ethereum;
-      if (!ethereum) throw new Error("No injected wallet found.");
-      const signatureHex = await ethereum.request({
-        method: "personal_sign",
-        params: [bytesToHexUtf8(challenge.message), ownerAddress.trim()],
-      });
-      if (typeof signatureHex !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(signatureHex)) {
-        throw new Error("The injected wallet returned a signature in an unexpected format.");
+      const provider = window.ethereum;
+      if (!provider) throw new Error("No browser wallet was detected. Use the external-signature fallback instead.");
+      const client = createInjectedWalletClient(provider);
+      const [accounts, chainId] = await Promise.all([client.getAddresses(), client.getChainId()]);
+      const account = accounts[0];
+      if (!account) throw new Error("Connect the owner wallet before signing.");
+      if (chainId !== baseSepolia.id) throw new Error("Switch your wallet to Base Sepolia (84532), then try signing again.");
+      if (getAddress(account) !== challenge.ownerAddress) throw new Error("The connected account does not match this challenge’s owner. Reconnect the correct account and request a new challenge.");
+
+      const signatureHex = await client.signMessage({ account, message: challenge.message });
+      if (!/^0x[0-9a-fA-F]{130}$/.test(signatureHex)) throw new Error("The wallet returned a signature in an unexpected format.");
+
+      const [latestAccounts, latestChainId] = await Promise.all([client.getAddresses(), client.getChainId()]);
+      if (latestChainId !== baseSepolia.id || !latestAccounts[0] || getAddress(latestAccounts[0]) !== challenge.ownerAddress) {
+        throw new Error("The wallet account or network changed during signing. Request a fresh challenge and sign again.");
       }
+      setSignature(signatureHex);
       await enroll(signatureHex, "injected");
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Signing failed.");
+      setError(walletErrorMessage(requestError));
+      setFlowState("awaiting-signature");
     } finally {
       setBusy(false);
     }
@@ -131,13 +311,14 @@ function CreateWalletDialog({ open, onClose }: { open: boolean; onClose: () => v
     if (!challenge) return;
     setError("");
     setBusy(true);
+    setFlowState("verifying");
     try {
       const response = await apiRequest<EnrollResponse>("/wallets", {
         method: "POST",
         body: JSON.stringify({
-          ownerAddress: ownerAddress.trim(),
-          chainId: 84532,
-          salt: salt.trim() === "" ? "0" : salt.trim(),
+          ownerAddress: challenge.ownerAddress,
+          chainId: baseSepolia.id,
+          salt: challenge.salt,
           challengeId: challenge.challengeId,
           nonce: challenge.nonce,
           signature: signatureHex,
@@ -145,8 +326,10 @@ function CreateWalletDialog({ open, onClose }: { open: boolean; onClose: () => v
       });
       setCreated(response.wallet);
       setSignPath(path);
+      setFlowState("verified");
     } catch (requestError) {
       setError(errorMessage(requestError));
+      setFlowState("awaiting-signature");
     } finally {
       setBusy(false);
     }
@@ -163,7 +346,7 @@ function CreateWalletDialog({ open, onClose }: { open: boolean; onClose: () => v
         {created ? (
           <>
             <Alert kind="success">
-              Wallet enrolled via {signPath === "injected" ? "injected wallet signature (EIP-1193 personal_sign)" : "externally signed message (signature pasted)"}.
+              The API verified the owner signature and enrolled this wallet via {signPath === "injected" ? "your connected browser wallet" : "an external signature"}.
             </Alert>
             <dl className="kv-ledger">
               <div><dt>Wallet address</dt><dd><code className="break-all">{created.address}</code> <CopyButton value={created.address} /></dd></div>
@@ -179,40 +362,65 @@ function CreateWalletDialog({ open, onClose }: { open: boolean; onClose: () => v
         ) : !challenge ? (
           <>
             <p className="muted">
-              The API derives the account address from the factory, owner address, and salt, then issues a one-time challenge message
-              that must be signed by the owner key. Chain is fixed to Base Sepolia (84532).
+              Connect the owner wallet to fill the owner address automatically. AEGIS requests a one-time challenge and verifies your signature before enrollment. The wallet network must be Base Sepolia (84532).
             </p>
             {error && <Alert>{error}</Alert>}
-            <form className="form-stack" onSubmit={requestChallenge}>
-              {hasInjected && <button className="button button-secondary" type="button" onClick={() => void connectOwner()}>Connect owner wallet</button>}
+            <div className="wallet-connect-block">
+              <div>
+                <strong>Owner wallet</strong>
+                <p className="muted small">
+                  {connectionState === "checking" ? "Checking for an existing wallet connection…" :
+                    connectionState === "unavailable" ? "No browser wallet detected. You can still use external signing." :
+                      connectionState === "connecting" ? "Waiting for your wallet…" :
+                        connectedAddress ? `${shortAddress(connectedAddress)} · ${walletChainId === baseSepolia.id ? "Base Sepolia · 84532" : `Switch from chain ${walletChainId ?? "unknown"} to Base Sepolia`}` :
+                          "Not connected"}
+                </p>
+              </div>
+              {hasInjected && (
+                <button className="button button-secondary" type="button" disabled={busy || connectionState === "connecting"} onClick={() => void connectOwner()}>
+                  {connectionState === "connecting" ? "Connecting…" : connectionState === "wrong-network" ? "Switch to Base Sepolia" : connectedAddress ? "Reconnect wallet" : "Connect wallet"}
+                </button>
+              )}
+            </div>
+            {connectedAddress && !manualOwnerMode && (
+              <div className="connected-owner">
+                <span>Owner address</span>
+                <code className="break-all">{connectedAddress}</code>
+              </div>
+            )}
+            {manualOwnerMode && (
               <label>
-                Owner address
-                <input
-                  value={ownerAddress}
-                  onChange={(event) => setOwnerAddress(event.target.value)}
-                  placeholder="0x…"
-                  pattern="^0x[0-9a-fA-F]{40}$"
-                  autoComplete="off"
-                  spellCheck={false}
-                  required
-                />
+                External owner address
+                <input value={manualOwnerAddress} onChange={(event) => setManualOwnerAddress(event.target.value)} placeholder="0x…" pattern="^0x[0-9a-fA-F]{40}$" autoComplete="off" spellCheck={false} required />
               </label>
+            )}
+            <form className="form-stack" onSubmit={requestChallenge}>
               <label>
                 Salt
-                <input value={salt} onChange={(event) => setSalt(event.target.value)} inputMode="numeric" pattern="^(0|[1-9][0-9]{0,77})$" required />
+                <input value={salt} onChange={(event) => setSalt(event.target.value)} inputMode="numeric" pattern="^(0|[1-9][0-9]{0,77})$" required disabled={busy} />
                 <span className="field-help">Whole number. Changing it derives a different account address.</span>
               </label>
               <div className="modal-actions-inline">
-                <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Requesting…" : "Request challenge"}</button>
-                <span className="muted small">{hasInjected ? "Injected wallet detected — you can sign with it next." : "No injected wallet — you can sign externally and paste the signature."}</span>
+                <button className="button button-primary" type="submit" disabled={busy || !ownerAddress || (!manualOwnerMode && walletChainId !== baseSepolia.id)}>
+                  {flowState === "requesting-challenge" ? "Requesting challenge…" : "Request owner challenge"}
+                </button>
+                {!manualOwnerMode && <button className="text-button" type="button" onClick={() => { setManualOwnerAddress(connectedAddress ?? ""); setManualOwnerMode(true); clearChallenge(); }}>Advanced: use an external owner</button>}
+                {manualOwnerMode && connectedAddress && <button className="text-button" type="button" onClick={() => { setManualOwnerMode(false); setManualOwnerAddress(""); clearChallenge(); }}>Use connected wallet instead</button>}
               </div>
             </form>
           </>
         ) : (
           <>
+            {error && <Alert>{error}</Alert>}
+            {flowState === "awaiting-signature" && <Alert kind="info">Challenge ready. Sign this exact message with the owner account; no transaction will be sent.</Alert>}
+            {flowState === "signing" && <Alert kind="info">Waiting for your wallet to sign the owner challenge…</Alert>}
+            {flowState === "verifying" && <Alert kind="info">Signature received. AEGIS is verifying it with the backend…</Alert>}
             <dl className="kv-ledger">
+              <div><dt>Owner</dt><dd><code className="break-all">{challenge.ownerAddress}</code></dd></div>
               <div><dt>Derived wallet address</dt><dd><code className="break-all">{challenge.walletAddress}</code></dd></div>
               <div><dt>Factory</dt><dd><code className="break-all">{challenge.factory}</code></dd></div>
+              <div><dt>Network</dt><dd>Base Sepolia · 84532</dd></div>
+              <div><dt>Salt</dt><dd className="num">{challenge.salt}</dd></div>
               <div><dt>Challenge expires</dt><dd>{formatTimestamp(challenge.expiresAt)}</dd></div>
             </dl>
             <details className="message-details">
@@ -220,34 +428,33 @@ function CreateWalletDialog({ open, onClose }: { open: boolean; onClose: () => v
               <pre className="json-block">{challenge.message}</pre>
               <CopyButton value={challenge.message} label="Copy message" />
             </details>
-            {error && <Alert>{error}</Alert>}
-            {hasInjected && (
+            {hasInjected && !manualOwnerMode && (
               <div className="sign-path-block">
-                <p className="path-label">Path A · Injected wallet <span className="badge badge-good">EIP-1193 personal_sign</span></p>
+                <p className="path-label">Browser wallet <span className="badge badge-good">Base Sepolia required</span></p>
+                {connectedAddress && <p className="muted small">Connected {shortAddress(connectedAddress)} · chain {walletChainId ?? "unknown"}</p>}
+                {(!connectedAddress || getAddress(connectedAddress) !== challenge.ownerAddress || walletChainId !== baseSepolia.id) && (
+                  <button className="button button-secondary" type="button" disabled={busy} onClick={() => void connectOwner()}>
+                    {connectionState === "connecting" ? "Connecting…" : walletChainId !== baseSepolia.id ? "Connect / switch network" : "Connect owner account"}
+                  </button>
+                )}
                 <button className="button button-primary" type="button" disabled={busy} onClick={() => void signWithInjected()}>
-                  {busy ? "Waiting for wallet…" : "Sign with injected wallet"}
+                  {flowState === "signing" ? "Waiting for signature…" : flowState === "verifying" ? "Verifying signature…" : "Sign challenge in wallet"}
                 </button>
               </div>
             )}
-            <div className="sign-path-block">
-              <p className="path-label">Path B · External signing <span className="badge badge-neutral">paste signature</span></p>
-              <p className="muted small">Sign the challenge message with the owner key in any EIP-191 personal_sign tool, then paste the raw signature (0x + 130 hex characters). This dashboard does not sign for you.</p>
+            <details className="sign-path-block external-signing" open={!hasInjected || undefined}>
+              <summary className="path-label">Advanced: use an external signature</summary>
+              <p className="muted small">Sign the exact challenge message with the owner key using an EIP-191 personal-sign tool, then paste its 65-byte signature. AEGIS still verifies it through the existing API.</p>
               <form className="form-stack" onSubmit={submitPasted}>
                 <label>
-                  Signature
-                  <input
-                    value={signature}
-                    onChange={(event) => setSignature(event.target.value)}
-                    placeholder="0x…"
-                    pattern="^0x[0-9a-fA-F]{130}$"
-                    spellCheck={false}
-                    autoComplete="off"
-                    required
-                  />
+                  EIP-191 signature
+                  <input value={signature} onChange={(event) => setSignature(event.target.value)} placeholder="0x + 130 hex characters" pattern="^0x[0-9a-fA-F]{130}$" spellCheck={false} autoComplete="off" required />
                 </label>
-                <button className="button button-secondary" type="submit" disabled={busy}>Submit pasted signature</button>
+                <button className="button button-secondary" type="submit" disabled={busy || !signature.trim()}>
+                  {flowState === "verifying" ? "Verifying signature…" : "Submit signature for verification"}
+                </button>
               </form>
-            </div>
+            </details>
           </>
         )}
       </div>

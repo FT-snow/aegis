@@ -7,6 +7,7 @@ export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 
 interface AppDataValue {
   authStatus: AuthStatus;
+  authError: string;
   user: User | null;
   sessionExpiresAt: number | null;
   wallets: Wallet[];
@@ -22,6 +23,7 @@ const AppDataContext = createContext<AppDataValue | null>(null);
 export function AppDataProvider({ children }: { children: ReactNode }) {
   const { navigate } = useRouter();
   const [authStatus, setAuthStatus] = useState<AuthStatus>("loading");
+  const [authError, setAuthError] = useState("");
   const [user, setUser] = useState<User | null>(null);
   const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
   const [wallets, setWallets] = useState<Wallet[]>([]);
@@ -36,15 +38,22 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         if (!current) return;
         if (!response?.user || typeof response.user.id !== "string" || typeof response.user.email !== "string") {
           setAuthStatus("unauthenticated");
+          setAuthError("The API returned a successful response without an authentication record. Confirm the deployed /api/auth/me route is reaching aegis-api.");
           return;
         }
         setUser(response.user);
         setSessionExpiresAt(typeof response.expiresAt === "number" ? response.expiresAt : null);
+        setAuthError("");
         setAuthStatus("authenticated");
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!current) return;
         setAuthStatus("unauthenticated");
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          setAuthError("");
+          return;
+        }
+        setAuthError(errorMessage(error));
       });
     return () => { current = false; };
   }, []);
@@ -80,6 +89,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       void csrfToken;
     }
     setUser(nextUser);
+    setAuthError("");
     setAuthStatus("authenticated");
     setRefreshCount((count) => count + 1);
     navigate("/overview", { replace: true });
@@ -92,6 +102,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       // Session may already be gone; clearing local state either way.
     }
     setUser(null);
+    setAuthError("");
     setSessionExpiresAt(null);
     setWallets([]);
     setAuthStatus("unauthenticated");
@@ -102,6 +113,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<AppDataValue>(() => ({
     authStatus,
+    authError,
     user,
     sessionExpiresAt,
     wallets,
@@ -110,7 +122,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     refresh,
     signIn,
     signOut,
-  }), [authStatus, user, sessionExpiresAt, wallets, walletsLoading, walletsError, refresh, signIn, signOut]);
+  }), [authStatus, authError, user, sessionExpiresAt, wallets, walletsLoading, walletsError, refresh, signIn, signOut]);
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }
