@@ -15,11 +15,12 @@ import { Arena } from "./pages/Arena";
 import { Settings } from "./pages/Settings";
 import { Link } from "./router";
 import { Alert } from "./ui";
+import { startDemoMode } from "./demo";
 
 function SessionLoading() {
   return (
     <main className="loading-page" role="status" aria-live="polite">
-      <span className="loading-mark" aria-hidden="true" />
+      <span className="loading-spinner" aria-hidden="true" />
       <span>Opening your workspace</span>
     </main>
   );
@@ -29,7 +30,7 @@ function NotFound() {
   return (
     <div className="page">
       <header className="page-header">
-        <div><p className="eyebrow">404 / NOT FOUND</p><h1>This page is not in your workspace.</h1></div>
+        <div><h1>Page not found</h1><p className="muted page-desc">There is no page at this address in your workspace.</p></div>
       </header>
       <Link to="/overview" className="button button-secondary">Return to overview</Link>
     </div>
@@ -60,12 +61,12 @@ function Application() {
     return (
       <main className="auth-page">
         <section className="auth-card" role="alert">
-          <p className="eyebrow">AEGIS API UNAVAILABLE</p>
-          <h1>Workspace could not connect</h1>
+          <Link to="/" className="landing-brand" aria-label="AEGIS home">AEGIS<span>.</span></Link>
+          <h1>Could not reach the Aegis service</h1>
+          <p className="muted">Sign-in is unavailable until it responds. The demo works without it.</p>
           <Alert>{authError}</Alert>
-          <button className="button button-secondary" type="button" onClick={() => window.location.reload()}>
-            Retry connection
-          </button>
+          <button className="button button-primary" type="button" onClick={() => window.location.reload()}>Try again</button>
+          <a href="/demo" className="button button-secondary" onClick={() => startDemoMode()}>Try the demo</a>
         </section>
       </main>
     );

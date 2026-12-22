@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { apiRequest, errorMessage, rememberCsrfToken } from "../api";
 import { Alert } from "../ui";
 import { Link } from "../router";
 import { useAppData } from "../appdata";
+import { startDemoMode } from "../demo";
 import type { User } from "../types";
 
 export function Login() {
@@ -13,6 +14,8 @@ export function Login() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+
+  useEffect(() => { document.title = `${mode === "login" ? "Sign in" : "Create an account"} · AEGIS`; }, [mode]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -44,11 +47,11 @@ export function Login() {
   }
 
   return (
-    <div className="auth-page">
-      <div className="auth-card reveal" style={{ ["--index" as string]: 0 }}>
-        <p className="eyebrow"><Link to="/" className="text-button">AEGIS</Link></p>
+    <main className="auth-page">
+      <div className="auth-card">
+        <Link to="/" className="landing-brand" aria-label="AEGIS home">AEGIS<span>.</span></Link>
         <h1>{mode === "login" ? "Sign in" : "Create an account"}</h1>
-        <p className="muted">Use an account configured on the Aegis API.</p>
+        <p className="muted">For wallets on the Base Sepolia testnet. This is an unaudited prototype, so use test funds only.</p>
         {message && <Alert kind="success">{message}</Alert>}
         {error && <Alert>{error}</Alert>}
         <form className="form-stack" onSubmit={submit}>
@@ -69,16 +72,17 @@ export function Login() {
             {mode === "register" && <span className="field-help">At least 12 characters.</span>}
           </label>
           <button className="button button-primary" type="submit" disabled={busy}>
-            {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Register"}
+            {busy ? (mode === "login" ? "Signing in…" : "Creating account…") : mode === "login" ? "Sign in" : "Create account"}
           </button>
         </form>
         <p className="auth-switch">
           {mode === "login" ? "Need an account?" : "Already registered?"}{" "}
           <button className="text-button" type="button" onClick={() => { setMode(mode === "login" ? "register" : "login"); setError(""); setMessage(""); }}>
-            {mode === "login" ? "Register" : "Sign in"}
+            {mode === "login" ? "Create one" : "Sign in"}
           </button>
         </p>
+        <p className="auth-switch">Just looking? <a href="/demo" className="text-button" onClick={() => startDemoMode()}>Try the demo</a> with sample data, no account needed.</p>
       </div>
-    </div>
+    </main>
   );
 }

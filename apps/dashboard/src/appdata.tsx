@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ApiError, apiRequest, errorMessage } from "./api";
-import type { User, Wallet } from "./types";
+import type { Approval, User, Wallet } from "./types";
 import { useRouter } from "./router";
 import { getDemoUser, getDemoWallets, isDemoMode, startDemoMode, stopDemoMode } from "./demo";
 
@@ -16,6 +16,9 @@ interface AppDataValue {
   wallets: Wallet[];
   walletsLoading: boolean;
   walletsError: string;
+  /** Approval requests across the workspace; null until the first load finishes. */
+  approvals: Approval[] | null;
+  approvalsError: string;
   refresh: () => void;
   signIn: (user: User, csrfToken?: string) => void;
   signOut: () => Promise<void>;
@@ -35,6 +38,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [wallets, setWallets] = useState<Wallet[]>(() => isDemoMode() ? getDemoWallets() : []);
   const [walletsLoading, setWalletsLoading] = useState(false);
   const [walletsError, setWalletsError] = useState("");
+  const [approvals, setApprovals] = useState<Approval[] | null>(null);
+  const [approvalsError, setApprovalsError] = useState("");
   const [refreshCount, setRefreshCount] = useState(0);
 
   useEffect(() => {
@@ -101,6 +106,22 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     return () => { current = false; };
   }, [authStatus, refreshCount, navigate]);
 
+  useEffect(() => {
+    if (authStatus !== "authenticated" || walletsLoading) return;
+    let current = true;
+    (async () => {
+      const results = await Promise.allSettled(wallets.map(async (wallet) => {
+        const response = await apiRequest<{ approvals?: Approval[] }>(`/approvals?walletId=${encodeURIComponent(wallet.id)}`);
+        return (response.approvals ?? []).map((approval) => ({ ...approval, wallet_id: wallet.id }));
+      }));
+      if (!current) return;
+      const failed = results.find((result) => result.status === "rejected");
+      setApprovals(results.flatMap((result) => result.status === "fulfilled" ? result.value : []));
+      setApprovalsError(failed ? errorMessage(failed.reason) : "");
+    })();
+    return () => { current = false; };
+  }, [authStatus, wallets, walletsLoading]);
+
   const signIn = useCallback((nextUser: User, csrfToken?: string) => {
     if (csrfToken) {
       // The auth layer also remembers this; passed through for session continuity.
@@ -120,6 +141,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       setAuthError("");
       setSessionExpiresAt(null);
       setWallets([]);
+      setApprovals(null);
       setAuthStatus("unauthenticated");
       navigate("/", { replace: true });
       return;
@@ -133,6 +155,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     setAuthError("");
     setSessionExpiresAt(null);
     setWallets([]);
+    setApprovals(null);
     setAuthStatus("unauthenticated");
     navigate("/login", { replace: true });
   }, [navigate]);
@@ -150,10 +173,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     wallets,
     walletsLoading,
     walletsError,
+    approvals,
+    approvalsError,
     refresh,
     signIn,
     signOut,
-  }), [authStatus, authError, demoMode, refreshCount, user, sessionExpiresAt, wallets, walletsLoading, walletsError, refresh, signIn, signOut]);
+  }), [authStatus, authError, demoMode, refreshCount, user, sessionExpiresAt, wallets, walletsLoading, walletsError, approvals, approvalsError, refresh, signIn, signOut]);
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }

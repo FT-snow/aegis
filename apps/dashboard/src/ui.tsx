@@ -13,7 +13,7 @@ import { ApiError, apiRequest, errorMessage, prettyJson } from "./api";
 import { useRouter } from "./router";
 import { Link } from "./router";
 
-export function Alert({ children, kind = "error" }: { children: ReactNode; kind?: "error" | "info" | "success" }) {
+export function Alert({ children, kind = "error" }: { children: ReactNode; kind?: "error" | "info" | "success" | "warning" }) {
   return <div className={`alert alert-${kind}`} role={kind === "error" ? "alert" : "status"}>{children}</div>;
 }
 
@@ -30,7 +30,6 @@ export function Skeleton({ rows = 3 }: { rows?: number }) {
 export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className="empty-state">
-      <span className="empty-mark" aria-hidden="true" />
       <h3>{title}</h3>
       {children && <p>{children}</p>}
       {action}
@@ -51,21 +50,26 @@ const STATUS_GROUPS: Record<string, "good" | "warn" | "bad" | "neutral"> = {
   survived: "good",
   configured: "good",
   running: "good",
-  "scripted-safe": "good",
+  approved_simulation: "good",
+  pass: "good",
   pending: "warn",
+  pending_approval: "warn",
+  approval_required: "warn",
+  included: "warn",
+  unavailable: "warn",
   queued: "warn",
   planning: "warn",
   waiting_for_payment: "warn",
   waiting_for_approval: "warn",
   resuming: "warn",
   needs_approval: "warn",
-  approval_required: "warn",
   "counterfactual-undeployed": "warn",
   undeployed: "warn",
   submitted: "warn",
   degraded: "warn",
   proposal_only: "warn",
   denied: "bad",
+  denied_simulation: "bad",
   deny: "bad",
   blocked: "bad",
   revoked: "bad",
@@ -75,13 +79,33 @@ const STATUS_GROUPS: Record<string, "good" | "warn" | "bad" | "neutral"> = {
   died: "bad",
 };
 
+const STATUS_LABELS: Record<string, string> = {
+  ok: "Operational",
+  allow: "Allowed",
+  deny: "Blocked",
+  needs_approval: "Held for owner",
+  approval_required: "Needs owner",
+  pending_approval: "Awaiting approval",
+  waiting_for_approval: "Awaiting approval",
+  waiting_for_payment: "Awaiting payment",
+  approved_simulation: "Approved (demo)",
+  denied_simulation: "Denied (demo)",
+  "counterfactual-undeployed": "Not deployed yet",
+  proposal_only: "Proposal only",
+};
+
+function statusLabel(value: string): string {
+  const text = STATUS_LABELS[value] ?? value.replace(/[_-]/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 export function StatusBadge({ status, prefix }: { status: string | null | undefined; prefix?: string }) {
   const value = typeof status === "string" && status.length > 0 ? status : "unknown";
   const group = STATUS_GROUPS[value] ?? "neutral";
   return (
     <span className={`badge badge-${group}`}>
       {prefix ? `${prefix} ` : ""}
-      {value.replace(/_/g, " ")}
+      {statusLabel(value)}
     </span>
   );
 }
@@ -150,11 +174,11 @@ export function Modal({
   return (
     <dialog ref={ref} className="modal" aria-labelledby={headingId}>
       <div className="modal-body">
-        <h2 id={headingId} className="modal-title">{title}</h2>
-        {children}
-        <div className="modal-actions">
-          <button type="button" className="button button-secondary" onClick={onClose}>Close</button>
+        <div className="modal-head">
+          <h2 id={headingId} className="modal-title">{title}</h2>
+          <button type="button" className="button button-secondary button-small" onClick={onClose}>Close</button>
         </div>
+        {children}
       </div>
     </dialog>
   );
@@ -164,9 +188,10 @@ export function JsonBlock({ value, compact = false }: { value: unknown; compact?
   return <pre className="json-block" tabIndex={0}>{compact ? JSON.stringify(value) : prettyJson(value)}</pre>;
 }
 
-export function PageHeader({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }) {
+export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
+  useEffect(() => { document.title = `${title} · AEGIS`; }, [title]);
   return (
-    <header className="page-header reveal" style={{ ["--index" as string]: 0 }}>
+    <header className="page-header">
       <div>
         <h1>{title}</h1>
         {description && <p className="muted page-desc">{description}</p>}
@@ -176,12 +201,8 @@ export function PageHeader({ title, description, actions }: { title: string; des
   );
 }
 
-export function Panel({ children, className = "", index = 0 }: { children: ReactNode; className?: string; index?: number }) {
-  return (
-    <section className={`panel reveal ${className}`} style={{ ["--index" as string]: index }}>
-      {children}
-    </section>
-  );
+export function Panel({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return <section className={`panel ${className}`}>{children}</section>;
 }
 
 export function Loading({ label = "Loading" }: { label?: string }) {
@@ -314,6 +335,7 @@ export function OwnerUserOperationDialog({
   transactionId,
   contextNote,
   onSubmitted,
+  summary,
   title = "Sign and submit owner operation",
 }: {
   open: boolean;
@@ -324,6 +346,8 @@ export function OwnerUserOperationDialog({
   transactionId?: string;
   contextNote?: string;
   onSubmitted?: () => void;
+  /** What the call does, in plain terms. Shown above the raw call. */
+  summary?: ReactNode;
   title?: string;
 }) {
   const [busy, setBusy] = useState(false);
@@ -434,9 +458,10 @@ export function OwnerUserOperationDialog({
       <div className="dialog-stack">
         {call && (
           <>
-            <Alert kind="info">Review this call carefully. Your browser wallet signs the raw ERC-4337 UserOperation hash; the owner private key never leaves your wallet.</Alert>
-            {contextNote && <p className="muted">{contextNote}</p>}
-            <dl className="kv-ledger">
+            {summary}
+            {contextNote && <p>{contextNote}</p>}
+            <Alert kind="info">Your browser wallet signs the raw ERC-4337 UserOperation hash, which it cannot decode for you. Check the call here first. The owner private key never leaves your wallet.</Alert>
+            <dl className="kv-ledger kv-single">
               <div><dt>Wallet</dt><dd><code className="break-all">{walletId}</code></dd></div>
               <div><dt>Owner</dt><dd><code className="break-all">{ownerAddress}</code></dd></div>
               <div><dt>Call target</dt><dd><code className="break-all">{call.to}</code></dd></div>

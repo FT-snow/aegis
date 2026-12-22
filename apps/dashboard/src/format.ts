@@ -26,11 +26,18 @@ export function formatTimestamp(seconds: number | null | undefined): string {
 export function timeAgo(seconds: number | null | undefined): string {
   if (typeof seconds !== "number" || !Number.isFinite(seconds)) return "—";
   const delta = Math.floor(Date.now() / 1000) - seconds;
-  if (delta < 0) return "just now";
-  if (delta < 60) return `${delta}s ago`;
+  if (delta < 60) return "just now";
   if (delta < 3600) return `${Math.floor(delta / 60)}m ago`;
   if (delta < 86400) return `${Math.floor(delta / 3600)}h ago`;
   return `${Math.floor(delta / 86400)}d ago`;
+}
+
+export function timeUntil(seconds: number): string {
+  const delta = seconds - Math.floor(Date.now() / 1000);
+  if (delta <= 0) return "expired";
+  if (delta < 3600) return `${Math.max(1, Math.floor(delta / 60))}m left`;
+  if (delta < 172_800) return `${Math.floor(delta / 3600)}h left`;
+  return `${Math.floor(delta / 86400)}d left`;
 }
 
 export function formatIso(iso: string | null | undefined): string {

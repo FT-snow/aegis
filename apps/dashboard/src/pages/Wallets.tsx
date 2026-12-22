@@ -4,10 +4,12 @@ import { baseSepolia } from "viem/chains";
 import { ApiError, apiRequest, errorMessage, formatAtomic, parseUnits, shortAddress } from "../api";
 import type { Agent, Wallet } from "../types";
 import { useAppData } from "../appdata";
-import { Alert, CopyButton, Empty, ErrorBlock, Loading, Modal, PageHeader, Panel, StatusBadge } from "../ui";
+import { Alert, CopyButton, Empty, ErrorBlock, Loading, Modal, PageHeader, Panel, Skeleton, StatusBadge } from "../ui";
 import { Link } from "../router";
 import { explorerAddressUrl, formatTimestamp, truncateMiddle } from "../format";
 import { isDemoMode } from "../demo";
+import { PaymentSummary } from "../approval";
+import { PolicyLimits } from "../policy";
 
 declare global {
   interface Window {
@@ -93,7 +95,7 @@ function deploymentLabel(status: string | null | undefined): { text: string; gro
     case "failed":
       return { text: "Deployment failed", group: "bad" };
     default:
-      return { text: "Counterfactual · undeployed", group: "warn" };
+      return { text: "Not deployed yet", group: "warn" };
   }
 }
 
@@ -431,7 +433,7 @@ function CreateWalletDialog({ open, onClose }: { open: boolean; onClose: () => v
             </details>
             {hasInjected && !manualOwnerMode && (
               <div className="sign-path-block">
-                <p className="path-label">Browser wallet <span className="badge badge-good">Base Sepolia required</span></p>
+                <p className="path-label">Browser wallet <span className="muted small">on Base Sepolia</span></p>
                 {connectedAddress && <p className="muted small">Connected {shortAddress(connectedAddress)} · chain {walletChainId ?? "unknown"}</p>}
                 {(!connectedAddress || getAddress(connectedAddress) !== challenge.ownerAddress || walletChainId !== baseSepolia.id) && (
                   <button className="button button-secondary" type="button" disabled={busy} onClick={() => void connectOwner()}>
@@ -496,7 +498,7 @@ export function Wallets() {
     <div className="page">
       <PageHeader
         title="Wallets"
-        description={demoMode ? "A sample Prakhar workspace. This wallet is simulated locally and does not exist on Base Sepolia." : "Smart accounts derived by the Aegis factory on Base Sepolia."}
+        description={demoMode ? "One sample wallet. It does not exist on Base Sepolia." : "Smart accounts created by the Aegis factory on the Base Sepolia testnet."}
         actions={demoMode && wallets[0]
           ? <Link className="button button-primary" to="/tasks">Assign a task</Link>
           : <button className="button button-primary" type="button" onClick={() => setCreateOpen(true)}>Create wallet</button>}
@@ -505,15 +507,15 @@ export function Wallets() {
       {walletsError && <ErrorBlock error={new Error(walletsError)} retry={refresh} />}
       {agentsError && <Alert kind="info">Agent assignment data: {agentsError}</Alert>}
 
-      {wallets.length > 0 && (
-        <div className="page-toolbar reveal" style={{ ["--index" as string]: 1 }}>
+      {wallets.length > 3 && (
+        <div className="page-toolbar">
           <label className="search-field">
             <span className="sr-only">Search wallets</span>
             <input
               type="search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search by address, owner, or wallet id"
+              placeholder="Search address or owner"
               aria-label="Search wallets"
             />
           </label>
@@ -521,34 +523,34 @@ export function Wallets() {
         </div>
       )}
 
-      {walletsLoading && <Panel><Loading label="Loading wallets" /></Panel>}
+      {walletsLoading && wallets.length === 0 && <Panel><Skeleton rows={4} /></Panel>}
 
       {!walletsLoading && wallets.length === 0 && !walletsError && (
-        <Panel index={1}>
+        <Panel>
           <Empty
             title="No wallets yet"
             action={demoMode && wallets[0]
               ? <Link className="button button-primary" to={`/wallets/${encodeURIComponent(wallets[0].id)}`}>Open demo wallet</Link>
               : <button className="button button-primary" type="button" onClick={() => setCreateOpen(true)}>Create your first wallet</button>}
           >
-            Enroll a smart account by deriving it from the Aegis factory and signing the owner challenge.
+            Connect the wallet you own, sign one message to prove it, and Aegis derives your smart account. No transaction is sent.
           </Empty>
         </Panel>
       )}
 
       {!walletsLoading && filtered.length === 0 && wallets.length > 0 && (
-        <Panel index={1}><Empty title="No matches">No wallet matches that search.</Empty></Panel>
+        <Panel><Empty title="No matches">No wallet matches that search.</Empty></Panel>
       )}
 
       <div className="card-grid">
-        {filtered.map((wallet, index) => {
+        {filtered.map((wallet) => {
           const deployment = deploymentLabel(wallet.deployment_status ?? wallet.deploymentStatus);
           const explorer = demoMode ? null : explorerAddressUrl(wallet.address);
           const walletAgents = (agents ?? []).filter((agent) => agent.wallet_id === wallet.id || agent.walletId === wallet.id);
           return (
-            <Panel key={wallet.id} className="wallet-card" index={index + 1}>
+            <Panel key={wallet.id} className="wallet-card">
               <div className="panel-top">
-                <h2 className="wallet-name"><code title={wallet.address}>{truncateMiddle(wallet.address, 10, 8)}</code></h2>
+                <h2 className="request-amount num">{wallet.balance ? <>{formatAtomic(wallet.balance.atomic, wallet.balance.decimals)} <small>{wallet.balance.symbol}</small></> : <span className="balance-missing">Balance unavailable</span>}</h2>
                 <span className={`badge badge-${demoMode ? "warn" : deployment.group}`}>{demoMode ? "Sample wallet" : deployment.text}</span>
               </div>
               <dl className="kv-ledger">
@@ -557,14 +559,8 @@ export function Wallets() {
                   <dd className="dd-actions"><code className="break-all">{wallet.address}</code> <CopyButton value={wallet.address} /></dd>
                 </div>
                 <div>
-                  <dt>Balance</dt>
-                  <dd className="num">
-                    {wallet.balance ? `${formatAtomic(wallet.balance.atomic, wallet.balance.decimals)} ${wallet.balance.symbol}` : (wallet.balanceError ? "Unavailable" : "—")}
-                  </dd>
-                </div>
-                <div>
                   <dt>Chain</dt>
-                  <dd className="num">{demoMode ? "84532 · simulated" : wallet.chain_id ?? wallet.chainId ?? "—"}</dd>
+                  <dd className="num">{demoMode ? "Simulated" : `Base Sepolia (${wallet.chain_id ?? wallet.chainId ?? "—"})`}</dd>
                 </div>
                 <div>
                   <dt>Agents</dt>
@@ -575,9 +571,9 @@ export function Wallets() {
                 <p className="muted small">Balance read failed: {wallet.balanceError}</p>
               )}
               <div className="row-actions">
-                <Link to={`/wallets/${encodeURIComponent(wallet.id)}`} className="button button-secondary button-small">Details</Link>
+                <Link to={`/wallets/${encodeURIComponent(wallet.id)}`} className="button button-secondary">Open wallet</Link>
                 {explorer && (
-                  <a className="button button-secondary button-small" href={explorer} target="_blank" rel="noreferrer">Explorer ↗</a>
+                  <a className="button button-tertiary" href={explorer} target="_blank" rel="noreferrer">BaseScan ↗</a>
                 )}
               </div>
             </Panel>
@@ -680,6 +676,10 @@ export function WalletDetail({ walletId }: { walletId: string }) {
   const wallet = detail ?? wallets.find((entry) => entry.id === walletId) ?? null;
   const demoMode = isDemoMode();
 
+  function transferAmount(): string | null {
+    try { return parseUnits(amount, 6); } catch { return null; }
+  }
+
   return (
     <div className="page">
       <PageHeader
@@ -689,30 +689,22 @@ export function WalletDetail({ walletId }: { walletId: string }) {
       />
       {detailError && detail && <Alert kind="info">{detailError}</Alert>}
       {detailError && !detail && <ErrorBlock error={new Error(detailError)} retry={loadAll} />}
-      {detailLoading && !detail && <Panel><Loading label="Loading wallet" /></Panel>}
+      {detailLoading && !detail && <Panel><Skeleton rows={6} /></Panel>}
 
       {wallet && (
-        <div className="page-stack">
-          <Panel index={1}>
+        <div className="two-column wallet-detail">
+          <Panel>
             <div className="panel-top">
               <h2>Account</h2>
               <StatusBadge status={demoMode ? "simulated" : wallet.deployment_status ?? wallet.deploymentStatus ?? undefined} />
             </div>
-            <dl className="kv-ledger">
-              <div><dt>Wallet ID</dt><dd><code>{wallet.id}</code></dd></div>
-              <div>
-                <dt>Address</dt>
-                <dd className="dd-actions"><code className="break-all">{wallet.address}</code> <CopyButton value={wallet.address} /></dd>
-              </div>
+            <p className="request-amount num">{wallet.balance ? <>{formatAtomic(wallet.balance.atomic, wallet.balance.decimals)} <small>{wallet.balance.symbol}</small></> : <span className="balance-missing">Balance unavailable</span>}</p>
+            <dl className="kv">
+              <div><dt>Address</dt><dd><code className="break-all">{wallet.address}</code><CopyButton value={wallet.address} /></dd></div>
               <div><dt>Owner</dt><dd><code className="break-all">{wallet.owner_address ?? wallet.ownerAddress ?? "—"}</code></dd></div>
-              <div><dt>Chain ID</dt><dd className="num">{wallet.chain_id ?? wallet.chainId ?? "—"}</dd></div>
-              <div><dt>Environment</dt><dd>{wallet.env ?? "—"}</dd></div>
-              <div><dt>Deployment</dt><dd>{demoMode ? "Not deployed · local sample" : deploymentLabel(wallet.deployment_status ?? wallet.deploymentStatus).text}</dd></div>
-              <div><dt>Deployment tx</dt><dd><code className="break-all">{wallet.deployment_tx_hash ?? "—"}</code></dd></div>
-              <div>
-                <dt>USDC balance</dt>
-                <dd className="num">{wallet.balance ? `${formatAtomic(wallet.balance.atomic, wallet.balance.decimals)} ${wallet.balance.symbol}` : "—"}</dd>
-              </div>
+              <div><dt>Network</dt><dd>{demoMode ? "Simulated, no chain" : `Base Sepolia (${wallet.chain_id ?? wallet.chainId ?? "—"})`}</dd></div>
+              <div><dt>Deployment</dt><dd>{demoMode ? "Not deployed" : deploymentLabel(wallet.deployment_status ?? wallet.deploymentStatus).text}{wallet.deployment_tx_hash && <code title={wallet.deployment_tx_hash}>{truncateMiddle(wallet.deployment_tx_hash, 10, 8)}</code>}</dd></div>
+              <div><dt>Wallet ID</dt><dd><code>{wallet.id}</code></dd></div>
             </dl>
             {!isDemoMode() && explorerAddressUrl(wallet.address) && (
               <a className="button button-secondary button-small" href={explorerAddressUrl(wallet.address)!} target="_blank" rel="noreferrer">
@@ -721,16 +713,16 @@ export function WalletDetail({ walletId }: { walletId: string }) {
             )}
           </Panel>
 
-          <Panel index={2}>
-            <div className="panel-top"><h2>{demoMode ? "Sample balance" : "Funding"}</h2></div>
+          <Panel>
+            <div className="panel-top"><h2>{demoMode ? "About this sample" : "Add test funds"}</h2></div>
             {demoMode ? (
-              <Alert kind="info">The displayed 184.27 USDC is illustrative browser data. This sample wallet is not deployed, cannot be funded, and has no connection to Base Sepolia.</Alert>
+              <p className="muted">The balance is made up for the demo. This wallet is not deployed and cannot receive funds, so do not send anything to its address.</p>
             ) : (
               <>
                 <p className="muted">
-                  Base Sepolia is testnet. Fund gas with ETH and operations with test USDC from public faucets (external services — availability is not guaranteed):
+                  Get test ETH for gas and test USDC for payments. These faucets are run by others and may be unavailable.
                 </p>
-                <ul className="faucet-list">
+                <ul className="line-list">
                   {FAUCETS.map((faucet) => (
                     <li key={faucet.url}><a href={faucet.url} target="_blank" rel="noreferrer" className="text-button">{faucet.name} ↗</a></li>
                   ))}
@@ -739,7 +731,7 @@ export function WalletDetail({ walletId }: { walletId: string }) {
             )}
           </Panel>
 
-          <Panel index={3}>
+          <Panel>
             <div className="panel-top"><h2>Assigned agents</h2><Link to="/agents" className="text-button">Manage</Link></div>
             {agentsError && <Alert kind="info">{agentsError}</Alert>}
             {agents.length === 0 ? (
@@ -747,35 +739,30 @@ export function WalletDetail({ walletId }: { walletId: string }) {
                 Agents hold session keys scoped to this account&apos;s policy.
               </Empty>
             ) : (
-              <ul className="simple-list">
+              <ul className="line-list">
                 {agents.map((agent) => (
                   <li key={agent.id}>
-                    <Link to={`/agents/${encodeURIComponent(agent.id)}`} className="row-link">
-                      <strong>{agent.name}</strong>
-                      <StatusBadge status={agent.status} />
-                    </Link>
+                    <Link to={`/agents/${encodeURIComponent(agent.id)}`} className="row-link">{agent.name}</Link>
+                    <StatusBadge status={agent.status} />
                   </li>
                 ))}
               </ul>
             )}
           </Panel>
 
-          <Panel index={4}>
-            <div className="panel-top"><h2>Policy overview</h2><span className="muted small">Latest cached policy per session key</span></div>
-            {agents.length === 0 && <p className="muted">No session keys — no policies to show.</p>}
+          <Panel>
+            <div className="panel-top"><h2>Policies</h2></div>
+            {agents.length === 0 && <p className="muted">Add an agent to set a policy.</p>}
             {agents.map((agent) => {
               const key = agent.session_key_address ?? agent.sessionKeyAddress ?? "";
               const policy = policies[agent.id];
               return (
                 <div key={agent.id} className="policy-block">
-                  <p><strong>{agent.name}</strong> <code className="muted">{truncateMiddle(key, 8, 6)}</code></p>
+                  <p><strong>{agent.name}</strong> <code className="muted" title={key}>{truncateMiddle(key, 8, 6)}</code></p>
                   {policy === undefined ? <Loading label="Loading policy" /> : policy === null ? (
-                    <p className="muted small">No policy cached for this key yet (HTTP 404 from the policy endpoint).</p>
+                    <p className="muted small">No policy is recorded yet. It appears after the agent's first proposal.</p>
                   ) : (
-                    <details>
-                      <summary>Policy v{String((policy as { version?: unknown }).version ?? "?")} · <code>{String((policy as { policyHash?: unknown }).policyHash ?? "").slice(0, 18)}…</code></summary>
-                      <pre className="json-block">{JSON.stringify((policy as { policy?: unknown }).policy, null, 2)}</pre>
-                    </details>
+                    <PolicyLimits record={policy as Record<string, unknown>} />
                   )}
                 </div>
               );
@@ -783,9 +770,9 @@ export function WalletDetail({ walletId }: { walletId: string }) {
             {policiesError && <Alert kind="info">{policiesError}</Alert>}
           </Panel>
 
-          {!isDemoMode() && <Panel index={5}>
-            <div className="panel-top"><h2>Prepare owner transfer</h2></div>
-            <p className="muted">Prepares an unsigned USDC transfer call for owner signature. Nothing is submitted here.</p>
+          {!isDemoMode() && <Panel>
+            <div className="panel-top"><h2>Prepare a transfer</h2></div>
+            <p className="muted">Builds an unsigned test USDC transfer for you to sign elsewhere. This dashboard cannot sign or send it yet.</p>
             {transferError && <Alert>{transferError}</Alert>}
             <form className="form-grid" onSubmit={prepareTransfer}>
               <label className="form-span-2">
@@ -804,8 +791,9 @@ export function WalletDetail({ walletId }: { walletId: string }) {
         </div>
       )}
 
-      <Modal open={transferOpen} onClose={() => setTransferOpen(false)} title="Prepared transfer call">
-        <Alert kind="info">Owner must sign this in their wallet — AEGIS does not sign for you.</Alert>
+      <Modal open={transferOpen} onClose={() => setTransferOpen(false)} title="Transfer prepared">
+        <PaymentSummary amount={transferAmount()} recipient={recipient.trim()} note="Unsigned. Nothing has been sent, and this dashboard cannot send it yet. Copy the call to sign it with your own tools." />
+        <CopyButton value={JSON.stringify(transferResult)} label="Copy call" />
         {transferResult !== null && <pre className="json-block">{JSON.stringify(transferResult, null, 2)}</pre>}
       </Modal>
     </div>

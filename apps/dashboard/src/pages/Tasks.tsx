@@ -3,7 +3,7 @@ import { ApiError, apiRequest, errorMessage, formatAtomic, parseUnits, shortAddr
 import type { Agent, Wallet } from "../types";
 import { useAppData } from "../appdata";
 import { Link } from "../router";
-import { Alert, Empty, ErrorBlock, Loading, PageHeader, Panel, StatusBadge } from "../ui";
+import { Alert, Empty, ErrorBlock, PageHeader, Panel, Skeleton, StatusBadge } from "../ui";
 import { explorerTxUrl, formatTimestamp } from "../format";
 
 interface TaskRecord {
@@ -222,10 +222,10 @@ export function Tasks() {
       setDeadline("");
       setApprovalRequestId(response.approval?.request_id ?? null);
       setFormNotice(response.approval
-        ? `Food task added to this browser’s sample activity. Payment request ${response.approval.request_id} is waiting for simulated owner review; nothing was sent.`
+        ? `Task created. Its sample payment is waiting in Approvals; nothing was sent.`
         : demoMode
-          ? "Task added to local sample activity. No agent service was called and no funds moved."
-          : "Task record received from the API. Follow its live status and event history below.");
+          ? "Sample task created. No agent was called and no funds moved."
+          : "Task assigned. Its status and events update on this page.");
     } catch (error) {
       setFormError(errorMessage(error));
       if (error instanceof ApiError && error.status === 404) setTaskApiMissing(true);
@@ -241,7 +241,7 @@ export function Tasks() {
     try {
       await apiRequest(`/tasks/${encodeURIComponent(selectedTask.id)}/cancel`, { method: "POST", body: "{}" });
       await loadTasks();
-      setFormNotice("Cancellation request sent. The task status will change only when the API reports it.");
+      setFormNotice("Cancellation requested. The status changes once it takes effect.");
     } catch (error) {
       setFormError(errorMessage(error));
     } finally {
@@ -253,26 +253,25 @@ export function Tasks() {
     <div className="page tasks-page">
       <PageHeader
         title="Tasks"
-        description={demoMode ? "Choose a task type and shape its objective. Sample tasks and payment requests stay in this browser; no agent or chain is contacted." : "Give an agent an outcome to achieve. A task budget can narrow permissions, never expand them."}
+        description="Give an agent a goal and a budget. The budget can only narrow what its policy already allows."
         actions={<button className="button button-secondary" type="button" onClick={() => void loadTasks()} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button>}
       />
 
-      {demoMode && <Alert kind="info">Local simulation · Task records, approvals, and payment requests below are sample browser data. They are not real agent actions or transactions.</Alert>}
-      {taskApiMissing && <Alert kind="info">Task execution endpoints are not available in the current API build. This page will report the API response; it will not create simulated tasks.</Alert>}
-      {agentError && <ErrorBlock error={new Error(agentError)} />}
+      {taskApiMissing && <Alert kind="info">This version of the Aegis API cannot run tasks yet, so new tasks will not start.</Alert>}
+      {agentError && <ErrorBlock error={new Error(agentError)} retry={() => void loadTasks()} />}
       {loadError && <ErrorBlock error={new Error(loadError)} retry={() => void loadTasks()} />}
 
       <div className="tasks-layout">
-        <Panel className="task-composer" index={1}>
-          <div className="panel-top"><div><p className="eyebrow">NEW OBJECTIVE</p><h2>Assign a task</h2></div><span className="task-step">01 / TYPE → GOAL</span></div>
+        <Panel className="task-composer">
+          <div className="panel-top"><h2>New task</h2></div>
           {agents.length === 0 && !loading ? (
             <Empty title="An agent is required" action={<Link to="/agents" className="button button-primary">Create an agent</Link>}>Authorize an agent before assigning work to it.</Empty>
           ) : (
             <form className="task-form" onSubmit={submit}>
               <fieldset className="task-type-selector">
-                <legend>Choose a task type</legend>
+                <legend>Start from</legend>
                 <div className="task-type-grid">
-                  {TASK_PRESETS.map((preset, index) => (
+                  {TASK_PRESETS.map((preset) => (
                     <button
                       className={`task-type-card${taskType === preset.id ? " selected" : ""}`}
                       type="button"
@@ -280,7 +279,6 @@ export function Tasks() {
                       aria-pressed={taskType === preset.id}
                       onClick={() => choosePreset(preset.id)}
                     >
-                      <span className="task-type-index">0{index + 1}</span>
                       <strong>{preset.label}</strong>
                       <small>{preset.meta}</small>
                     </button>
@@ -290,9 +288,9 @@ export function Tasks() {
               <label>Agent
                 <select value={agentId} onChange={(event) => setAgentId(event.target.value)} required disabled={agents.length === 0}>
                   {agents.length === 0 && <option value="">Loading agents…</option>}
-                  {agents.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.status}</option>)}
+                  {agents.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.status})</option>)}
                 </select>
-                {agent && <span className="field-help">Wallet {shortAddress(agentWallet?.address)} · {agent.profile}</span>}
+                {agent && <span className="field-help">Wallet {shortAddress(agentWallet?.address)}. {agent.profile === "scripted-adaptive" ? "Adaptive" : "Careful"} mode.</span>}
               </label>
               <label>Task title
                 <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={120} placeholder="Purchase a research report" required />
@@ -302,20 +300,19 @@ export function Tasks() {
               </label>
               {demoMode && taskType === "food" && (
                 <div className="task-sample-payment">
-                  <div className="task-sample-payment-heading"><span className="note-mark" aria-hidden="true">↗</span><div><strong>Sample purchase request</strong><small>Creating this task also places a simulated request in Approvals.</small></div></div>
+                  <p className="task-sample-payment-heading"><strong>Sample payment.</strong> Creating this task puts a payment request in Approvals, held because the merchant is new.</p>
                   <div className="task-fields-row">
                     <label>Merchant<input value={merchant} onChange={(event) => setMerchant(event.target.value)} maxLength={80} required /></label>
                     <label>Request amount <span className="input-suffix"><input type="number" min="0.000001" max="1000000" step="0.000001" inputMode="decimal" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} required /><span>USDC</span></span></label>
                   </div>
-                  <p className="field-help">This sample stays pending for simulated owner review. Approving it will not sign or send a real transaction.</p>
                 </div>
               )}
               <div className="task-fields-row">
                 <label>Maximum task budget <span className="input-suffix"><input type="number" min="0.000001" max="1000000" step="0.000001" inputMode="decimal" value={budget} onChange={(event) => setBudget(event.target.value)} placeholder="3.00" required /><span>USDC</span></span></label>
-                <label>Deadline <span className="field-help">Optional</span><input type="datetime-local" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></label>
+                <label>Deadline (optional)<input type="datetime-local" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></label>
               </div>
               <fieldset className="tool-selector">
-                <legend>Tools available to this task</legend>
+                <legend>Tools it may use</legend>
                 <div className="tool-grid">
                   {TOOLS.map((tool) => (
                     <label className="tool-option" key={tool}><input type="checkbox" checked={allowedTools.includes(tool)} onChange={() => toggleTool(tool)} /><span>{tool.replace(/_/g, " ")}</span></label>
@@ -323,33 +320,32 @@ export function Tasks() {
                 </div>
               </fieldset>
               {demoMode && taskType === "food" ? (
-                <div className="approval-toggle task-approval-required"><span className="approval-check" aria-hidden="true">✓</span><span>Payment request will pause for simulated owner approval.</span></div>
+                <p className="muted small">The payment waits for your decision in Approvals.</p>
               ) : (
                 <label className="approval-toggle"><input type="checkbox" checked={approvalRequired} onChange={(event) => setApprovalRequired(event.target.checked)} /><span>Pause for owner approval when a payment requires it.</span></label>
               )}
-              <div className="permission-note"><span className="note-mark" aria-hidden="true">i</span><p>Task budget is an execution limit, not a new wallet permission. The agent remains bound by its on-chain session policy.</p></div>
               {formError && <Alert>{formError}</Alert>}
-              {formNotice && <Alert kind="success"><div className="task-created-notice"><span>{formNotice}</span>{approvalRequestId !== null && <Link to="/approvals" className="text-button">Review request {approvalRequestId} →</Link>}</div></Alert>}
+              {formNotice && <Alert kind="success"><div className="task-created-notice"><span>{formNotice}</span>{approvalRequestId !== null && <Link to="/approvals" className="text-button">Review the request</Link>}</div></Alert>}
               <button className="button button-primary button-large task-submit" type="submit" disabled={busy || loading || agents.length === 0}>
-                {busy ? "Submitting task…" : demoMode && taskType === "food" ? "Create task & request approval" : "Assign task"}<span aria-hidden="true">↗</span>
+                {busy ? "Submitting task…" : demoMode && taskType === "food" ? "Create task and request payment" : "Assign task"}
               </button>
             </form>
           )}
         </Panel>
 
         <div className="task-monitor">
-          <Panel index={2}>
-            <div className="panel-top"><div><p className="eyebrow">EXECUTION</p><h2>Task activity</h2></div><span className="muted small">{demoMode ? "Local sample" : "API-reported"}</span></div>
-            {loading ? <Loading label="Loading task records" /> : tasks.length === 0 ? (
-              <Empty title="No task records" action={null}>{demoMode ? "Choose a task type to create your first local sample." : undefined}</Empty>
+          <Panel>
+            <div className="panel-top"><h2>Tasks</h2><span className="muted small num">{tasks.length} total</span></div>
+            {loading ? <Skeleton rows={3} /> : tasks.length === 0 ? (
+              <Empty title="No tasks yet">Assign one and its progress shows here.</Empty>
             ) : (
-              <ul className="task-list">
+              <ul className="queue-list">
                 {tasks.map((task) => {
                   const taskAgent = agents.find((item) => item.id === task.agent_id);
                   return (
                     <li key={task.id}>
-                      <button type="button" className={`task-list-item${selectedId === task.id ? " selected" : ""}`} onClick={() => setSelectedId(task.id)}>
-                         <span className="task-list-main"><strong>{task.title ?? "Untitled task"}</strong><small>{task.task_type ? `${task.task_type[0].toUpperCase()}${task.task_type.slice(1)} task · ` : ""}{taskAgent?.name ?? shortAddress(task.agent_id)} · {task.created_at ? formatTimestamp(task.created_at) : "Time unavailable"}</small></span>
+                      <button type="button" className="queue-item" aria-current={selectedId === task.id ? "true" : undefined} onClick={() => setSelectedId(task.id)}>
+                         <span><strong>{task.title ?? "Untitled task"}</strong><small>{task.task_type ? `${task.task_type[0].toUpperCase()}${task.task_type.slice(1)} task · ` : ""}{taskAgent?.name ?? shortAddress(task.agent_id)} · {task.created_at ? formatTimestamp(task.created_at) : "Time unavailable"}</small></span>
                         <StatusBadge status={task.status} />
                       </button>
                     </li>
@@ -359,17 +355,17 @@ export function Tasks() {
             )}
           </Panel>
 
-          <Panel index={3}>
-            <div className="panel-top"><div><p className="eyebrow">EVENT LOG</p><h2>{selectedTask?.title ?? "Execution timeline"}</h2></div>{selectedTask && <StatusBadge status={selectedTask.status} />}</div>
-            {!selectedTask ? <p className="muted">Select an API-reported task to inspect its events.</p> : (
+          <Panel>
+            <div className="panel-top"><h2>{selectedTask?.title ?? "Progress"}</h2>{selectedTask && <StatusBadge status={selectedTask.status} />}</div>
+            {!selectedTask ? <p className="muted">Choose a task to see its progress.</p> : (
               <>
-                <dl className="task-budget-ledger">
+                <dl className="limit-figures">
                   <div><dt>Budget</dt><dd>{selectedTask.max_budget ? `${formatAtomic(selectedTask.max_budget)} USDC` : "Not reported"}</dd></div>
-                  <div><dt>Spent</dt><dd>{selectedTask.budget_spent ? `${formatAtomic(selectedTask.budget_spent)} USDC` : "0 USDC reported"}</dd></div>
+                  <div><dt>Spent</dt><dd>{selectedTask.budget_spent ? `${formatAtomic(selectedTask.budget_spent)} USDC` : "0 USDC"}</dd></div>
                 </dl>
-                {selectedTask.approval_request_id && <Link to="/approvals" className="text-button task-review-link">{selectedTask.status === "waiting_for_approval" ? "Review pending request" : "View approval decision"} {selectedTask.approval_request_id} →</Link>}
+                {selectedTask.approval_request_id && <Link to="/approvals" className="button button-secondary">{selectedTask.status === "waiting_for_approval" ? "Review the pending payment" : "See the approval decision"}</Link>}
                 {eventsError && <Alert kind="info">Timeline could not be loaded: {eventsError}</Alert>}
-                {events.length === 0 && !eventsError && <Empty title="No task events returned" />}
+                {events.length === 0 && !eventsError && <p className="muted">No events recorded yet.</p>}
                 {events.length > 0 && (
                   <ol className="timeline">
                     {events.map((event, index) => (
@@ -378,7 +374,7 @@ export function Tasks() {
                         <div className="timeline-content">
                           <div className="timeline-heading"><strong>{(event.event_type ?? "task event").replace(/_/g, " ")}</strong><span>{eventTime(event.created_at)}</span></div>
                           {event.message && <p>{event.message}</p>}
-                          {event.tool_name && <span className="tool-tag">{event.tool_name}</span>}
+                          {event.tool_name && <span className="muted small">Tool: {event.tool_name.replace(/_/g, " ")}</span>}
                           {event.userop_hash && <code className="break-all">UserOperation · {event.userop_hash}</code>}
                           {explorerTxUrl(event.transaction_hash) && <a className="text-button" href={explorerTxUrl(event.transaction_hash)!} target="_blank" rel="noreferrer">View transaction ↗</a>}
                         </div>

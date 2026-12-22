@@ -57,6 +57,10 @@ export interface Approval {
   decided_at?: number | null;
   decision_tx?: string | null;
   task_id?: string;
+  wallet_id?: string;
+  /** Demo workspace only. */
+  merchant?: string;
+  passport_hash?: string;
 }
 
 export interface RuleTrace {

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { ApiError, apiRequest, errorMessage, formatAtomic } from "../api";
 import { useAppData } from "../appdata";
-import { Alert, Empty, ErrorBlock, Loading, PageHeader, Panel, StatusBadge } from "../ui";
-import { explorerTxUrl, formatTimestamp } from "../format";
+import { Alert, Empty, ErrorBlock, PageHeader, Panel, Skeleton, StatusBadge } from "../ui";
+import { explorerTxUrl, formatTimestamp, truncateMiddle } from "../format";
+import { Link } from "../router";
 import { isDemoMode } from "../demo";
 
 interface TransactionRow {
@@ -35,6 +36,7 @@ export function Transactions() {
   const [error, setError] = useState("");
   const [notAvailable, setNotAvailable] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!walletId && wallets.length > 0) setWalletId(wallets[0].id);
@@ -66,72 +68,69 @@ export function Transactions() {
       })
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, [walletId]);
+  }, [walletId, attempt]);
 
   return (
     <div className="page">
       <PageHeader
         title="Transactions"
-        description={demoMode ? "Sample payment requests kept in this browser. No chain transactions or hashes are created." : "Prepared, submitted, and confirmed transfers reported by the API."}
+        description={demoMode ? "Sample payments kept in this browser. None of them reached a chain." : "Transfers this wallet has prepared, submitted or confirmed on Base Sepolia."}
+        actions={wallets.length > 1 && (
+          <label className="inline-select">
+            <span>Wallet</span>
+            <select value={walletId} onChange={(event) => setWalletId(event.target.value)}>
+              {wallets.map((wallet) => <option key={wallet.id} value={wallet.id}>{truncateMiddle(wallet.address, 8, 6)}</option>)}
+            </select>
+          </label>
+        )}
       />
 
       {wallets.length === 0 && !walletsLoading && (
-        <Panel index={1}><Empty title="No wallets">Transactions are scoped per wallet.</Empty></Panel>
+        <Panel><Empty title="No wallets yet" action={<Link to="/wallets" className="button button-primary">Create a wallet</Link>}>Payments appear here once a wallet has some.</Empty></Panel>
       )}
 
-      {wallets.length > 0 && (
-        <div className="page-toolbar reveal" style={{ ["--index" as string]: 1 }}>
-          <label className="inline-select">
-            <span>Wallet</span>
-            <select value={walletId} onChange={(event) => setWalletId(event.target.value)} aria-label="Select wallet">
-              {wallets.map((wallet) => (
-                <option key={wallet.id} value={wallet.id}>{wallet.address.slice(0, 10)}…{wallet.address.slice(-6)}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-      )}
-
-      {walletId && loading && <Panel><Loading label="Loading transactions" /></Panel>}
-      {error && <ErrorBlock error={new Error(error)} />}
+      {walletId && loading && <Panel><Skeleton rows={5} /></Panel>}
+      {error && <ErrorBlock error={new Error(error)} retry={() => setAttempt((count) => count + 1)} />}
 
       {notAvailable && (
-        <Panel index={2}>
+        <Panel>
           <Alert kind="info">
-            The transactions listing endpoint (GET /api/transactions) is not available on this API build yet (HTTP 404).
-            Prepared owner transfers still appear on each wallet page; agent activity is visible under events.
+            This version of the Aegis API cannot list transactions. Decisions are still listed under Security.
           </Alert>
         </Panel>
       )}
 
       {!loading && !notAvailable && !error && walletId && rows && rows.length === 0 && (
-        <Panel index={2}>
+        <Panel>
           <Empty title="No transactions yet" action={null}>
-            Prepared transfers appear here once the API records them.
+            A payment is listed here as soon as it is prepared.
           </Empty>
         </Panel>
       )}
 
       {!loading && !notAvailable && !error && rows && rows.length > 0 && (
-        <Panel index={2}>
+        <Panel>
           <div className="table-wrap">
-            <table>
+            <table className="cards">
               <thead>
-                <tr>
-                   <th>{demoMode ? "Record" : "Tx"}</th><th>{demoMode ? "Merchant / recipient" : "Recipient"}</th><th className="num-cell">Amount</th><th>Status</th><th>Source</th><th>Created</th>
-                </tr>
+                <tr><th>Recipient</th><th>Status</th><th>Started by</th><th>Created</th><th>Transaction</th><th className="num-cell">Amount</th></tr>
               </thead>
               <tbody>
                 {rows.map((row) => {
-                  const txUrl = explorerTxUrl(row.tx_hash ?? row.userop_hash ?? null);
+                  // A UserOperation hash is not a transaction hash, so only the latter gets an explorer link.
+                  const txUrl = explorerTxUrl(row.tx_hash);
                   return (
                     <tr key={row.id}>
-                      <td>{txUrl ? <a href={txUrl} target="_blank" rel="noreferrer" className="text-button">{row.tx_hash ? `${row.tx_hash.slice(0, 10)}…` : `${(row.userop_hash ?? "").slice(0, 10)}…`}</a> : <span className="muted">{demoMode ? "Sample only" : row.tx_hash ?? row.userop_hash ?? "—"}</span>}</td>
-                      <td>{row.merchant ? <span>{row.merchant}<small className="table-subline">{demoMode ? "Browser sample" : "Merchant"}</small></span> : <code title={row.recipient}>{row.recipient.slice(0, 10)}…{row.recipient.slice(-6)}</code>}</td>
-                      <td className="num-cell num">{formatAtomic(row.amount)} USDC</td>
-                      <td><StatusBadge status={row.status} /></td>
-                      <td>{SOURCE_LABELS[row.source] ?? row.source}</td>
-                      <td className="num">{formatTimestamp(row.created_at)}</td>
+                      <td data-label="Recipient"><span>{row.merchant && <strong>{row.merchant}</strong>}<code className={row.merchant ? "table-subline" : ""} title={row.recipient}>{truncateMiddle(row.recipient, 10, 6)}</code></span></td>
+                      <td data-label="Status"><StatusBadge status={row.status} /></td>
+                      <td data-label="Started by">{SOURCE_LABELS[row.source] ?? row.source}</td>
+                      <td data-label="Created" className="num">{formatTimestamp(row.created_at)}</td>
+                      <td data-label="Transaction">{txUrl
+                        ? <a href={txUrl} target="_blank" rel="noreferrer" className="text-button">{truncateMiddle(row.tx_hash, 8, 4)} ↗</a>
+                        : row.userop_hash
+                          ? <span>Operation <code title={row.userop_hash}>{truncateMiddle(row.userop_hash, 8, 4)}</code></span>
+                          : <span className="muted">{demoMode ? "None, sample" : "Not sent yet"}</span>}</td>
+                      <td data-label="Amount" className="num-cell num"><strong>{formatAtomic(row.amount)} USDC</strong></td>
                     </tr>
                   );
                 })}

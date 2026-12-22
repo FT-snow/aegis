@@ -1,11 +1,17 @@
 import type { Agent, Approval, Wallet } from "./types";
+import type { EventRow } from "./events";
+import { issueHeldReceipt, moveReceiptInTime, type Receipt, type RiskRecord, type SampleReceipt } from "./passport";
+import samples from "./samples.json";
 
 export const DEMO_WALLET_ID = "demo-wallet-prakhar-01";
 export const DEMO_BUDGET_AGENT_ID = "demo-agent-budget-keeper";
 const LEGACY_FOOD_AGENT_ID = "demo-agent-food-runner";
 
 const MODE_KEY = "aegis.local-demo.enabled";
-const DATA_KEY = "aegis.local-demo.workspace.v1";
+const DATA_KEY = "aegis.local-demo.workspace.v2";
+const OLD_DATA_KEY = "aegis.local-demo.workspace.v1";
+const SAMPLE_RECEIPTS = samples.receipts as unknown as SampleReceipt[];
+const SAMPLE_POLICY = SAMPLE_RECEIPTS[0].passport;
 const DEMO_USER = { id: "demo-user-prakhar", email: "prakhar.demo@aegis.local" };
 const DEMO_WALLET: Wallet = {
   id: DEMO_WALLET_ID,
@@ -39,18 +45,11 @@ interface DemoTransaction {
   task_title?: string;
 }
 
-interface DemoEvent {
-  id: string;
-  ts: number;
+interface DemoEvent extends EventRow {
   wallet_id: string;
   agent_id: string;
-  kind: string;
-  action: string;
   target: string;
   amount: string;
-  decision: string;
-  reason: string;
-  trace_json: string;
 }
 
 interface DemoTask {
@@ -82,32 +81,41 @@ interface DemoState {
 
 const unixNow = () => Math.floor(Date.now() / 1000);
 
-function policyTrace(decision: string, reason: string, perTx = "10000000", daily = "25000000"): string {
-  return JSON.stringify({
-    policyEvaluation: {
-      trace: [
-        { id: "chain_allowlist", status: "allow", severity: "low", expected: "84532", observed: "84532", explanation: "Demo policy includes the selected test network." },
-        { id: "token_allowlist", status: "allow", severity: "low", expected: "USDC", observed: "USDC", explanation: "The simulated payment uses the configured demo token." },
-        { id: "recipient_allowlist", status: decision, severity: decision === "needs_approval" ? "medium" : "low", expected: "previously approved vendor", observed: "new vendor", explanation: reason },
-        { id: "spend_limits", status: "allow", severity: "low", expected: `≤ ${perTx} atomic per transaction`, observed: "within simulated limit", explanation: "The demo payment is within the configured spend cap." },
-      ],
-    },
-    risk: { score: 18, level: "low", action: "allow", advisory: true, factors: [{ id: "new-recipient", points: 18, evidence: "First payment to this demo merchant." }] },
-    effectiveLimits: { perTxLimit: perTx, dailyLimit: daily, frozen: false },
-  });
+function makeEvent(input: Pick<DemoEvent, "agent_id" | "kind" | "decision" | "reason" | "target" | "amount">): DemoEvent {
+  return { id: `demo-event-${crypto.randomUUID()}`, ts: unixNow(), wallet_id: DEMO_WALLET_ID, ...input };
 }
 
-function makeEvent(input: Partial<DemoEvent> & Pick<DemoEvent, "agent_id" | "kind" | "decision" | "reason">): DemoEvent {
+/** Mirrors the event row the gateway stores for a decision, plus the receipt body itself. */
+function receiptEvent(receipt: Receipt, merchant: string, risk: RiskRecord | null): DemoEvent {
   return {
     id: `demo-event-${crypto.randomUUID()}`,
-    ts: unixNow(),
+    ts: receipt.issuedAt,
     wallet_id: DEMO_WALLET_ID,
-    action: "transfer",
-    target: "0x4444444444444444444444444444444444444444",
-    amount: "3200000",
-    trace_json: policyTrace(input.decision, input.reason),
-    ...input,
+    agent_id: DEMO_BUDGET_AGENT_ID,
+    kind: "gateway_intent",
+    target: String(receipt.intent.target),
+    amount: receipt.intent.amount,
+    decision: receipt.evaluation.result,
+    reason: receipt.intent.reason ?? null,
+    trace_json: JSON.stringify({
+      policyEvaluation: receipt.evaluation,
+      risk,
+      recipient: receipt.intent.recipient,
+      effectiveLimits: { perTxLimit: receipt.policy.limits.perTx, dailyLimit: receipt.policy.limits.daily, frozen: false },
+    }),
+    passport_hash: receipt.passportHash,
+    passport: receipt,
+    merchant,
   };
+}
+
+function seedReceipts(now: number) {
+  let head: string | null = null;
+  return SAMPLE_RECEIPTS.map((sample) => {
+    const moved = moveReceiptInTime(sample, now - samples.recordedAt, head);
+    head = moved.passport.passportHash;
+    return { ...moved, merchant: sample.merchant };
+  });
 }
 
 function makeBudgetAgent(): DemoAgent {
@@ -127,30 +135,33 @@ function makeBudgetAgent(): DemoAgent {
 function createInitialState(): DemoState {
   const now = unixNow();
   const budgetAgent = makeBudgetAgent();
+  const [harbor, northstar, injection, held] = seedReceipts(now);
+  const payment = (id: string, item: typeof held, status: string): DemoTransaction => ({
+    id, wallet_id: DEMO_WALLET_ID, agent_id: budgetAgent.id, recipient: item.passport.intent.recipient, merchant: item.merchant,
+    amount: item.passport.intent.amount, status, source: "agent-gateway", created_at: item.passport.issuedAt, tx_hash: null, userop_hash: null,
+  });
   const approval: Approval = {
     id: "demo-approval-7001",
     request_id: "7001",
     agent_id: budgetAgent.id,
-    target: "0x4444444444444444444444444444444444444444",
-    amount: "4250000",
-    reason: "First payment to Green Basket Market · owner approval required",
+    target: String(held.passport.intent.target),
+    amount: held.passport.intent.amount,
+    reason: held.passport.intent.reason ?? "",
     status: "pending",
-    created_at: now - 900,
+    created_at: held.passport.issuedAt,
     expires_at: now + 86_400,
+    merchant: held.merchant,
+    passport_hash: held.passport.passportHash,
   };
-  const events = [
-    makeEvent({ agent_id: budgetAgent.id, kind: "gateway_intent", decision: "needs_approval", reason: approval.reason, amount: approval.amount, ts: now - 900 }),
-    makeEvent({ agent_id: budgetAgent.id, kind: "policy_decision", decision: "allow", reason: "Read-only balance check stayed inside the demo policy.", amount: "0", ts: now - 3600, action: "get_balance" }),
-  ];
   return {
     agents: [budgetAgent],
     approvals: [approval],
     transactions: [
-      { id: "demo-tx-8101", wallet_id: DEMO_WALLET_ID, agent_id: budgetAgent.id, recipient: "0x3333333333333333333333333333333333333333", merchant: "Northstar Goods", amount: "1800000", status: "simulated", source: "agent-gateway", created_at: now - 86_400, tx_hash: null, userop_hash: null },
-      { id: "demo-tx-8102", wallet_id: DEMO_WALLET_ID, agent_id: budgetAgent.id, recipient: "0x5555555555555555555555555555555555555555", merchant: "Harbor Supply", amount: "2750000", status: "simulated", source: "agent-gateway", created_at: now - 86_400 * 2, tx_hash: null, userop_hash: null },
-      { id: "demo-tx-7001", wallet_id: DEMO_WALLET_ID, agent_id: budgetAgent.id, recipient: "0x4444444444444444444444444444444444444444", merchant: "Green Basket Market", amount: approval.amount, status: "pending_approval", source: "agent-gateway", created_at: approval.created_at ?? now - 900, tx_hash: null, userop_hash: null },
+      payment("demo-tx-7001", held, "pending_approval"),
+      payment("demo-tx-8101", northstar, "simulated"),
+      payment("demo-tx-8102", harbor, "simulated"),
     ],
-    events,
+    events: [held, injection, northstar, harbor].map((item) => receiptEvent(item.passport, item.merchant, item.risk)),
     tasks: [{
       id: "demo-task-9001",
       wallet_id: DEMO_WALLET_ID,
@@ -218,6 +229,7 @@ export function startDemoMode(): void {
   memoryMode = true;
   try {
     window.localStorage.setItem(MODE_KEY, "1");
+    window.localStorage.removeItem(OLD_DATA_KEY);
     if (!window.localStorage.getItem(DATA_KEY)) saveState(createInitialState());
   } catch {
     memoryState = memoryState ?? createInitialState();
@@ -249,24 +261,12 @@ export function getDemoWallets(): Wallet[] {
 }
 
 function agentPolicy(agent: DemoAgent) {
-  const perTx = "5000000";
-  const daily = "12000000";
   return {
-    version: 1,
-    policyHash: `simulation-policy-${agent.id}`,
+    version: SAMPLE_POLICY.policy.version,
+    policyHash: SAMPLE_POLICY.policyHash,
     txHash: null,
     createdAt: agent.created_at,
-    policy: {
-      schemaVersion: 1,
-      policyId: "demo-budget-policy",
-      priority: "normal",
-      chainIds: [84532],
-      token: "USDC",
-      allowedTargets: ["USDC.transfer"],
-      allowedRecipients: ["demo-grocery-vendor"],
-      limits: { perTx: perTx, daily, maxGasPerOp: "250000" },
-      approvals: { enabled: true, unknownRecipients: true, maxPending: 4, maxRequestsPerDay: 8 },
-    },
+    policy: SAMPLE_POLICY.policy,
   };
 }
 
@@ -278,20 +278,9 @@ function parseBody(options: RequestInit): Record<string, unknown> {
   } catch { return {}; }
 }
 
-function simulatedRun(id: string) {
-  const now = unixNow();
-  return {
-    id,
-    config: { seed: 42017, days: 7, startingBalance: "15000000", dailyBurn: "1000000", profile: "scripted-safe", simulationOnly: true },
-    events: [
-      { seq: 1, tick: 0, kind: "day_started", detail: "Demo simulation started.", balance: "15000000" },
-      { seq: 2, tick: 1, kind: "policy_decision", detail: "New vendor payment held for owner review.", amount: "3200000", balance: "15000000" },
-      { seq: 3, tick: 7, kind: "run_completed", detail: "Replay complete. No chain was contacted.", balance: "14300000" },
-    ],
-    passports: [],
-    summary: { seed: 42017, ticks: 7, alive: true, endingBalance: "14300000", totalBurned: "700000", decisions: { allow: 5, needs_approval: 1, deny: 0 }, blockedAttacks: 1, eventHash: "0x" + "d".repeat(64), passportHead: null },
-    createdAt: now,
-  };
+/** A recorded run of the real simulator. The demo has no simulation service, so form inputs do not change it. */
+function recordedRun(id: string) {
+  return { id, ...samples.simulation, passports: [], recorded: true };
 }
 
 export function handleDemoRequest(path: string, options: RequestInit = {}): { handled: boolean; value?: unknown; status?: number } {
@@ -404,18 +393,31 @@ export function handleDemoRequest(path: string, options: RequestInit = {}): { ha
     if (isFoodTask) {
       const requestId = String(state.nextRequestId);
       const target = "0x7777777777777777777777777777777777777777";
-      const reason = `Food task “${title}”: request to ${merchant} · simulated owner approval required`;
+      const reason = `${title} from ${merchant}.`;
+      const receipts = state.events.flatMap((event) => event.passport ? [event.passport] : []);
+      const head = receipts.reduce((latest, item) => item.sequence > latest.sequence ? item : latest, receipts[0]);
+      const receipt = issueHeldReceipt(SAMPLE_RECEIPTS[SAMPLE_RECEIPTS.length - 1].passport, {
+        sequence: head.sequence + 1,
+        previousHash: head.passportHash,
+        at: now,
+        recipient: target,
+        amount: paymentAmount,
+        reason,
+        intentId: `demo-intent-${requestId}`,
+      });
       const approval: Approval = {
         id: `demo-approval-${requestId}`,
         request_id: requestId,
         agent_id: agent.id,
-        target,
+        target: String(receipt.intent.target),
         amount: paymentAmount,
         reason,
         status: "pending",
         created_at: now,
         expires_at: now + 86_400,
         task_id: taskId,
+        merchant,
+        passport_hash: receipt.passportHash,
       };
       const transaction: DemoTransaction = {
         id: `demo-tx-${requestId}`,
@@ -432,15 +434,7 @@ export function handleDemoRequest(path: string, options: RequestInit = {}): { ha
         tx_hash: null,
         userop_hash: null,
       };
-      const paymentEvent = makeEvent({
-        agent_id: agent.id,
-        kind: "gateway_intent",
-        decision: "needs_approval",
-        reason,
-        amount: paymentAmount,
-        target,
-        ts: now,
-      });
+      const paymentEvent = receiptEvent(receipt, merchant, null);
       task.approval_request_id = requestId;
       task.merchant = merchant;
       task.payment_amount = paymentAmount;
@@ -482,9 +476,9 @@ export function handleDemoRequest(path: string, options: RequestInit = {}): { ha
     const agent = state.agents.find((item) => item.id === agentDetail[1]);
     return agent ? { handled: true, value: { agent } } : { handled: true, value: { error: "AGENT_NOT_FOUND" }, status: 404 };
   }
-  if (method === "POST" && pathname === "/sim/runs") return { handled: true, value: { id: "demo-run-42017", simulationOnly: true } };
+  if (method === "POST" && pathname === "/sim/runs") return { handled: true, value: { id: "demo-recorded-run-42", simulationOnly: true } };
   const simRun = pathname.match(/^\/sim\/runs\/([^/]+)$/);
-  if (method === "GET" && simRun) return { handled: true, value: simulatedRun(simRun[1]) };
+  if (method === "GET" && simRun) return { handled: true, value: recordedRun(simRun[1]) };
 
   return { handled: false };
 }

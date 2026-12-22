@@ -11,6 +11,15 @@ npm run dev
 
 Vite proxies `/api` to `http://localhost:8787` by default. Run the Worker separately with `npm run dev` from the repository root. To point the dashboard at a different local API, set `VITE_API_BASE_URL` to its origin before starting Vite.
 
+## Sample passports
+
+The landing page and demo workspace show Decision Passports issued by `@aegis/kit`, stored in `src/samples.json`. After changing the kit's policy or passport code, run from the repository root:
+
+```bash
+npx tsx apps/dashboard/scripts/generate-samples.ts          # rewrite the samples
+npx tsx apps/dashboard/scripts/generate-samples.ts --check  # verify them without writing
+```
+
 ## Cloudflare Workers Builds
 
 Connect `FT-snow/aegis`, production branch `main`, and set under **Workers & Pages → aegis → Settings → Builds**:

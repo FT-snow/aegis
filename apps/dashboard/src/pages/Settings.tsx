@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiRequest, errorMessage } from "../api";
 import { useAppData } from "../appdata";
-import { Alert, CopyButton, ErrorBlock, Loading, PageHeader, Panel, StatusBadge } from "../ui";
+import { Alert, CopyButton, ErrorBlock, PageHeader, Panel, Skeleton, StatusBadge } from "../ui";
 import { explorerAddressUrl, formatTimestamp, truncateMiddle } from "../format";
 import { isDemoMode } from "../demo";
 
@@ -44,50 +44,55 @@ export function Settings() {
 
   return (
     <div className="page settings-page">
-      <PageHeader title="Settings" description={demoMode ? "Sample identity and local demo environment. No authenticated AEGIS session is used." : "Account, network, and session information for this workspace."} />
-      <div className="settings-grid">
-        <Panel index={1}>
-          <div className="panel-top"><div><p className="eyebrow">ACCOUNT</p><h2>Signed-in identity</h2></div></div>
-          <dl className="kv-ledger">
+      <PageHeader title="Settings" description={demoMode ? "Sample account. No one is signed in." : "Your account, the network, and your enrolled wallets."} />
+      <div className="two-column">
+        <Panel>
+          <div className="panel-top"><h2>Account</h2></div>
+          <dl className="kv">
             <div><dt>Email</dt><dd>{user?.email ?? "—"}</dd></div>
             <div><dt>Account ID</dt><dd><code>{user?.id ?? "—"}</code>{user?.id && <CopyButton value={user.id} />}</dd></div>
-            <div><dt>Session expiry</dt><dd>{sessionExpiresAt ? formatTimestamp(sessionExpiresAt) : "Not reported by API"}</dd></div>
+            <div><dt>Session ends</dt><dd>{demoMode ? "No session in the demo" : sessionExpiresAt ? formatTimestamp(sessionExpiresAt) : "Not reported"}</dd></div>
           </dl>
           {logoutError && <Alert>{logoutError}</Alert>}
-          <button className="button button-danger settings-signout" type="button" disabled={loggingOut} onClick={() => void handleSignOut()}>{loggingOut ? "Signing out…" : "Sign out"}</button>
+          <button className="button button-secondary settings-signout" type="button" disabled={loggingOut} onClick={() => void handleSignOut()}>{demoMode ? "Exit demo" : loggingOut ? "Signing out…" : "Sign out"}</button>
         </Panel>
 
-        <Panel index={2}>
-          <div className="panel-top"><div><p className="eyebrow">NETWORK</p><h2>Execution environment</h2></div><span className="chain-badge"><span className="chain-dot" /> {demoMode ? "Simulated" : "Base Sepolia"}</span></div>
-          {loading ? <Loading label="Reading environment" /> : healthError ? <ErrorBlock error={new Error(healthError)} /> : (
-            <dl className="kv-ledger">
-              <div><dt>Environment</dt><dd>{health?.environment ?? "Not reported"}</dd></div>
-              <div><dt>Chain</dt><dd>{demoMode ? "No real chain connection" : "Base Sepolia · 84532"}</dd></div>
-              <div><dt>RPC status</dt><dd><StatusBadge status={health?.chain?.configured ? "configured" : health?.chain?.configured === false ? "unavailable" : "unknown"} /></dd></div>
-              <div><dt>Transaction submission</dt><dd>{health?.chain?.submission ?? "Not reported"}</dd></div>
-              <div><dt>Service health</dt><dd><StatusBadge status={health?.status ?? "unknown"} /></dd></div>
+        <Panel>
+          <div className="panel-top"><h2>Network</h2></div>
+          {loading ? <Skeleton rows={4} /> : healthError ? <ErrorBlock error={new Error(healthError)} /> : (
+            <dl className="kv">
+              {demoMode ? <>
+                <div><dt>Environment</dt><dd>Demo in this browser</dd></div>
+                <div><dt>Chain</dt><dd>Not connected</dd></div>
+                <div><dt>Sending transactions</dt><dd>Off</dd></div>
+              </> : <>
+                <div><dt>Environment</dt><dd>{health?.environment ?? "Not reported"}</dd></div>
+                <div><dt>Chain</dt><dd>Base Sepolia testnet (84532)</dd></div>
+                <div><dt>Chain connection</dt><dd><StatusBadge status={health?.chain?.configured ? "configured" : health?.chain?.configured === false ? "unavailable" : "unknown"} /></dd></div>
+                <div><dt>Sending transactions</dt><dd>{health?.chain?.submission ?? "Not reported"}</dd></div>
+                <div><dt>Service health</dt><dd><StatusBadge status={health?.status ?? "unknown"} /></dd></div>
+              </>}
             </dl>
           )}
-          <p className="muted small">{demoMode ? "All values on this page are local sample data. API, RPC, bundler and wallet signing are disabled." : "AEGIS is configured for Base Sepolia. Wallet balances and transaction states are only shown when returned by the API or chain."}</p>
         </Panel>
 
-        <Panel index={3} className="settings-wallets">
-          <div className="panel-top"><div><p className="eyebrow">OWNER CONTROL</p><h2>Enrolled wallets</h2></div><span className="muted small">{wallets.length} total</span></div>
+        <Panel>
+          <div className="panel-top"><h2>Enrolled wallets</h2><span className="muted small">{wallets.length} total</span></div>
           {wallets.length === 0 ? <p className="muted">No wallets are enrolled on this account.</p> : (
-            <ul className="settings-wallet-list">
+            <ul className="line-list">
               {wallets.map((wallet) => {
                 const owner = wallet.owner_address ?? wallet.ownerAddress;
                 const explorer = demoMode ? null : explorerAddressUrl(owner);
-                return <li key={wallet.id}><div><strong>{truncateMiddle(wallet.address, 10, 8)}</strong><code>{owner ?? "Owner not reported"}</code></div>{explorer ? <a href={explorer} target="_blank" rel="noreferrer" className="text-button">Owner on BaseScan ↗</a> : null}</li>;
+                return <li key={wallet.id}><span><strong><code title={wallet.address}>{truncateMiddle(wallet.address, 10, 8)}</code></strong><small>Owner <code title={owner}>{owner ? truncateMiddle(owner, 10, 8) : "not reported"}</code></small></span>{explorer ? <a href={explorer} target="_blank" rel="noreferrer" className="text-button">Owner on BaseScan ↗</a> : null}</li>;
               })}
             </ul>
           )}
         </Panel>
 
-        <Panel index={4}>
-          <div className="panel-top"><div><p className="eyebrow">PRIVACY</p><h2>Signing keys stay yours.</h2></div></div>
-          <p className="muted">The owner wallet signs authorization in your browser wallet. AEGIS does not ask for or store your owner private key.</p>
-          <div className="privacy-rule"><span className="privacy-rule-mark" aria-hidden="true" /><span>Review the network and transaction details in your wallet before signing.</span></div>
+        <Panel>
+          <div className="panel-top"><h2>Your keys</h2></div>
+          <p className="muted">Owner actions are signed in your own browser wallet. Aegis never asks for or stores your owner private key.</p>
+          <p className="muted">Before you sign, check that the network is Base Sepolia and that the call matches what this dashboard shows.</p>
         </Panel>
       </div>
     </div>

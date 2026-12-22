@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ApiError, apiRequest, errorMessage, formatAtomic, shortAddress } from "../api";
+import { Check } from "lucide-react";
+import { ApiError, apiRequest, errorMessage, shortAddress } from "../api";
 import type { Agent } from "../types";
 import { useAppData } from "../appdata";
-import { Alert, CopyButton, Empty, ErrorBlock, Loading, Modal, OwnerUserOperationDialog, PageHeader, Panel, StatusBadge, type PreparedCall } from "../ui";
+import { Alert, CopyButton, Empty, ErrorBlock, Loading, Modal, OwnerUserOperationDialog, PageHeader, Panel, Skeleton, StatusBadge, type PreparedCall } from "../ui";
+import { fetchWalletEvents, type EventRow } from "../events";
+import { PolicyLimits } from "../policy";
+import { DecisionLog } from "../receipt";
 import { Link } from "../router";
-import { explorerTxUrl, formatTimestamp, randomHexCredential, truncateMiddle } from "../format";
+import { formatTimestamp, randomHexCredential, truncateMiddle } from "../format";
 import { isDemoMode } from "../demo";
 
 interface CreateAgentBody {
@@ -117,12 +121,12 @@ function CreateAgentDialog({ open, onClose, onCreated, wallets }: { open: boolea
   }
 
   return (
-    <Modal open={open} onClose={close} title="Add agent">
+    <Modal open={open} onClose={close} title="Create agent">
       <div className="dialog-stack">
         {created ? (
           <>
             <Alert kind="success">
-              Agent enrolled. The API stores only a peppered HMAC of the credential — plaintext is never returned or logged.
+              Agent enrolled. The API keeps only a peppered HMAC of the credential, never the credential itself.
             </Alert>
             <dl className="kv-ledger">
               <div><dt>Agent ID</dt><dd><code>{created.id}</code> <CopyButton value={created.id} /></dd></div>
@@ -130,18 +134,14 @@ function CreateAgentDialog({ open, onClose, onCreated, wallets }: { open: boolea
               <div><dt>Profile</dt><dd>{created.profile}</dd></div>
               <div><dt>Status</dt><dd><StatusBadge status={created.status} /></dd></div>
             </dl>
-            {!credentialRevealed && (
-              <Alert kind="info">
-                The agent credential is shown once. Copy it into the agent&apos;s environment now — it cannot be recovered later.
-              </Alert>
-            )}
+            <Alert kind="warning">
+              This credential is shown once. Copy it into the agent&apos;s environment before you close this window; it cannot be recovered later.
+            </Alert>
             <div className="credential-row">
               <code className="break-all">{credentialRevealed ? credential : "•".repeat(24)}</code>
               <div className="row-actions">
                 <CopyButton value={credential} label="Copy credential" />
-                <button type="button" className="text-button" onClick={() => setCredentialRevealed(true)}>
-                  {credentialRevealed ? "Hidden forever once you leave" : "Reveal"}
-                </button>
+                {!credentialRevealed && <button type="button" className="text-button" onClick={() => setCredentialRevealed(true)}>Reveal</button>}
               </div>
             </div>
           </>
@@ -149,8 +149,8 @@ function CreateAgentDialog({ open, onClose, onCreated, wallets }: { open: boolea
           <>
             <ol className="wizard-steps" aria-label="Agent setup steps">
               {["Identity", "Wallet", "Authorization", "Review"].map((label, index) => (
-                <li key={label} className={index === step ? "wizard-step current" : index < step ? "wizard-step complete" : "wizard-step"}>
-                  <span>{index < step ? "✓" : `0${index + 1}`}</span>{label}
+                <li key={label} aria-current={index === step ? "step" : undefined} className={index === step ? "wizard-step current" : index < step ? "wizard-step complete" : "wizard-step"}>
+                  {index < step && <><Check size={14} aria-hidden="true" /><span className="sr-only">Done: </span></>}{label}
                 </li>
               ))}
             </ol>
@@ -164,9 +164,9 @@ function CreateAgentDialog({ open, onClose, onCreated, wallets }: { open: boolea
             )}
             <form className="form-stack" onSubmit={submit}>
               {step === 0 && <>
-                <p className="muted">Give the agent a name and choose the execution profile supported by this API.</p>
+                <p className="muted">Name the agent and choose how it behaves.</p>
                 <label>Agent name<input value={name} onChange={(event) => setName(event.target.value)} maxLength={80} autoFocus required placeholder="Research agent" /></label>
-                <label>Execution profile<select value={profile} onChange={(event) => setProfile(event.target.value === "scripted-adaptive" ? "scripted-adaptive" : "scripted-safe")}><option value="scripted-safe">Careful · scripted safe</option><option value="scripted-adaptive">Adaptive · scripted adaptive</option></select><span className="field-help">Model selection is not supported by the current agent enrollment API.</span></label>
+                <label>Execution profile<select value={profile} onChange={(event) => setProfile(event.target.value === "scripted-adaptive" ? "scripted-adaptive" : "scripted-safe")}><option value="scripted-safe">Careful · scripted safe</option><option value="scripted-adaptive">Adaptive · scripted adaptive</option></select><span className="field-help">You cannot choose a model yet.</span></label>
               </>}
                 {step === 1 && <>
                   <p className="muted">Choose a deployed Base Sepolia smart wallet. Each agent is attached to one wallet.</p>
@@ -177,7 +177,7 @@ function CreateAgentDialog({ open, onClose, onCreated, wallets }: { open: boolea
                   ) : (
                     <label>Smart wallet<select value={walletId} onChange={(event) => setWalletId(event.target.value)} required>{deployableWallets.map((wallet) => <option key={wallet.id} value={wallet.id}>{truncateMiddle(wallet.address, 10, 8)}</option>)}</select></label>
                   )}
-                {walletId && deployableWallets.find((wallet) => wallet.id === walletId) && <div className="wizard-summary"><span>NETWORK</span><strong>Base Sepolia · 84532</strong><code>{deployableWallets.find((wallet) => wallet.id === walletId)?.address}</code></div>}
+                {walletId && deployableWallets.find((wallet) => wallet.id === walletId) && <div className="wizard-summary"><span>Network</span><strong>Base Sepolia · 84532</strong><code>{deployableWallets.find((wallet) => wallet.id === walletId)?.address}</code></div>}
               </>}
               {step === 2 && <>
                 <p className="muted">The session public key must already be authorized by the wallet owner. Never paste a private key here.</p>
@@ -197,7 +197,7 @@ function CreateAgentDialog({ open, onClose, onCreated, wallets }: { open: boolea
               </>}
               <div className="modal-actions-inline wizard-controls">
                 {step > 0 && <button className="button button-secondary" type="button" onClick={() => setStep((current) => current - 1)}>Back</button>}
-                {step < 3 ? <button className="button button-primary" type="button" disabled={!canContinue()} onClick={() => setStep((current) => current + 1)}>Continue <span aria-hidden="true">→</span></button> : <button className="button button-primary" type="submit" disabled={busy || !canContinue()}>{busy ? "Verifying enrollment…" : "Enroll agent"}</button>}
+                {step < 3 ? <button className="button button-primary" type="button" disabled={!canContinue()} onClick={() => setStep((current) => current + 1)}>Continue</button> : <button className="button button-primary" type="submit" disabled={busy || !canContinue()}>{busy ? "Verifying enrollment…" : "Enroll agent"}</button>}
               </div>
             </form>
           </>
@@ -243,12 +243,13 @@ export function Agents() {
     <div className="page">
       <PageHeader
         title="Agents"
-        description={demoMode ? "Browse the sample agents available to local task templates. No agent service is connected in this browser preview." : "Create agents that work inside an owner-authorized wallet and its on-chain policy."}
+        description={demoMode ? "One sample agent. No agent service is connected in the demo." : "Each agent spends from one wallet with its own session key and policy."}
         actions={
           demoMode && wallets[0] ? <Link className="button button-primary" to="/tasks">Assign a task</Link> : <button
             className="button button-primary"
             type="button"
             disabled={wallets.length === 0}
+            title={wallets.length === 0 ? "Create a wallet first" : undefined}
             onClick={() => setCreateFor(wallets[0]?.id ?? null)}
           >
             Create agent
@@ -256,17 +257,17 @@ export function Agents() {
         }
       />
 
-      {walletsError && <Alert kind="info">{walletsError}</Alert>}
+      {walletsError && <Alert>{walletsError}</Alert>}
       {agentsError && <ErrorBlock error={new Error(agentsError)} retry={() => void loadAgents()} />}
-      {agents === null && !agentsError && <Panel><Loading label="Loading agents" /></Panel>}
+      {agents === null && !agentsError && <Panel><Skeleton rows={3} /></Panel>}
 
       {agents !== null && agents.length === 0 && !agentsError && (
-        <Panel index={1}>
+        <Panel>
           <Empty
             title="No agents enrolled"
-            action={wallets.length > 0 ? <button className="button button-primary" type="button" onClick={() => setCreateFor(wallets[0].id)}>Create an agent</button> : undefined}
+            action={wallets.length > 0 ? <button className="button button-primary" type="button" onClick={() => setCreateFor(wallets[0].id)}>Create an agent</button> : <Link to="/wallets" className="button button-primary">Create a wallet first</Link>}
           >
-            Agents spend against policy using session keys scoped per wallet.
+            An agent proposes payments from one of your wallets, inside the policy you set for its key.
           </Empty>
         </Panel>
       )}
@@ -276,25 +277,25 @@ export function Agents() {
           {[...grouped.entries()].map(([walletId, list], index) => {
             const wallet = wallets.find((entry) => entry.id === walletId);
             return (
-              <Panel key={walletId || index} index={index + 1}>
+              <Panel key={walletId || index}>
                 <div className="panel-top">
-                  <h2>{wallet ? <code title={wallet.address}>{truncateMiddle(wallet.address, 10, 8)}</code> : <span className="muted">Wallet {shortAddress(walletId)}</span>}</h2>
+                  <h2>{wallet ? <>Wallet <code title={wallet.address}>{truncateMiddle(wallet.address, 10, 8)}</code></> : <span className="muted">Wallet {shortAddress(walletId)}</span>}</h2>
                   {demoMode ? <Link className="text-button" to="/tasks">Assign a task</Link> : <button className="text-button" type="button" onClick={() => setCreateFor(walletId)}>Create agent</button>}
                 </div>
                 <div className="table-wrap">
-                  <table>
+                  <table className="cards">
                     <thead>
                       <tr><th>Name</th><th>Status</th><th>Mode</th><th>Session key</th><th>Stopped</th><th>Added</th></tr>
                     </thead>
                     <tbody>
                       {list.map((agent) => (
                         <tr key={agent.id}>
-                          <td><Link to={`/agents/${encodeURIComponent(agent.id)}`} className="row-link">{agent.name}</Link></td>
-                          <td><StatusBadge status={agent.status} /></td>
-                          <td>{agent.profile === "scripted-safe" ? "Careful" : agent.profile === "scripted-adaptive" ? "Adaptive" : agent.profile}</td>
-                          <td><code title={agent.session_key_address ?? agent.sessionKeyAddress ?? ""}>{truncateMiddle(agent.session_key_address ?? agent.sessionKeyAddress, 10, 8)}</code></td>
-                          <td>{agent.died_at ? formatTimestamp(agent.died_at) : "—"}</td>
-                          <td className="num">{agent.created_at ? formatTimestamp(agent.created_at) : "—"}</td>
+                          <td data-label="Name"><Link to={`/agents/${encodeURIComponent(agent.id)}`} className="row-link">{agent.name}</Link></td>
+                          <td data-label="Status"><StatusBadge status={agent.status} /></td>
+                          <td data-label="Mode">{agent.profile === "scripted-safe" ? "Careful" : agent.profile === "scripted-adaptive" ? "Adaptive" : agent.profile}</td>
+                          <td data-label="Session key"><code title={agent.session_key_address ?? agent.sessionKeyAddress ?? ""}>{truncateMiddle(agent.session_key_address ?? agent.sessionKeyAddress, 10, 8)}</code></td>
+                          <td data-label="Stopped">{agent.died_at ? formatTimestamp(agent.died_at) : "—"}</td>
+                          <td data-label="Added" className="num">{agent.created_at ? formatTimestamp(agent.created_at) : "—"}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -326,7 +327,7 @@ export function AgentDetail({ agentId }: { agentId: string }) {
   const [agentLoading, setAgentLoading] = useState(true);
   const [policy, setPolicy] = useState<Record<string, unknown> | null>(null);
   const [policyError, setPolicyError] = useState("");
-  const [events, setEvents] = useState<Array<Record<string, unknown>> | null>(null);
+  const [events, setEvents] = useState<EventRow[] | null>(null);
   const [eventsError, setEventsError] = useState("");
   const [revokeOpen, setRevokeOpen] = useState(false);
   const [revokeBusy, setRevokeBusy] = useState(false);
@@ -349,18 +350,15 @@ export function AgentDetail({ agentId }: { agentId: string }) {
               if (!current) return;
               if (policyRequestError instanceof ApiError && policyRequestError.status === 404) {
                 setPolicy(null);
-                setPolicyError("No policy cached for this session key yet.");
+                setPolicyError("No policy is recorded for this session key yet. It appears after the agent's first proposal.");
               } else {
                 setPolicyError(errorMessage(policyRequestError));
               }
             });
         }
         if (walletId) {
-          apiRequest<{ events: Array<Record<string, unknown>> }>(`/events?walletId=${encodeURIComponent(walletId)}`)
-            .then((eventsResponse) => {
-              if (!current) return;
-              setEvents((eventsResponse.events ?? []).filter((event) => event.agent_id === agentId));
-            })
+          fetchWalletEvents(walletId)
+            .then((rows) => { if (current) setEvents(rows); })
             .catch((eventsRequestError: unknown) => { if (current) setEventsError(errorMessage(eventsRequestError)); });
         }
       })
@@ -388,13 +386,12 @@ export function AgentDetail({ agentId }: { agentId: string }) {
       setRevokeOpen(true);
     } catch (error) {
       setRevokeError(errorMessage(error));
-      setRevokeOpen(true);
     } finally {
       setRevokeBusy(false);
     }
   }
 
-  if (agentLoading) return <Panel><Loading label="Loading agent" /></Panel>;
+  if (agentLoading) return <div className="page"><PageHeader title="Agent" /><Panel><Skeleton rows={5} /></Panel></div>;
   if (agentError || !agent) {
     return (
       <div className="page">
@@ -406,83 +403,50 @@ export function AgentDetail({ agentId }: { agentId: string }) {
 
   const walletId = agent.wallet_id ?? agent.walletId ?? "";
   const key = agent.session_key_address ?? agent.sessionKeyAddress ?? "";
+  const agentEvents = events?.filter((event) => event.agent_id === agentId);
 
   return (
     <div className="page">
       <PageHeader
         title={agent.name}
-        description={`Agent · wallet ${shortAddress(walletId)}`}
-        actions={<><Link to={`/tasks?agent=${encodeURIComponent(agent.id)}`} className="button button-primary">Assign task</Link><Link to="/agents" className="button button-secondary">All agents</Link></>}
+        description={<>Agent on wallet <Link to={`/wallets/${encodeURIComponent(walletId)}`} className="inline-link">{shortAddress(agent.wallet_address ?? walletId)}</Link></>}
+        actions={<><Link to={`/tasks?agent=${encodeURIComponent(agent.id)}`} className="button button-primary">Assign a task</Link><Link to="/agents" className="button button-secondary">All agents</Link></>}
       />
 
-      <div className="bento">
-        <Panel index={1} className="bento-health">
-          <div className="panel-top">
-            <h2>Overview</h2>
-            <StatusBadge status={agent.status} />
-          </div>
-          <dl className="kv-ledger">
-            <div><dt>Agent ID</dt><dd><code>{agent.id}</code> <CopyButton value={agent.id} /></dd></div>
-            <div><dt>Wallet</dt><dd><code className="break-all">{walletId}</code></dd></div>
-            <div><dt>Wallet address</dt><dd><code className="break-all">{agent.wallet_address ?? "—"}</code></dd></div>
-            <div><dt>Session key</dt><dd><code className="break-all">{key || "—"}</code> {key && <CopyButton value={key} />}</dd></div>
+      <div className="two-column">
+        <Panel>
+          <div className="panel-top"><h2>What it may spend</h2>{policy && <span className="muted small num">Policy version {String(policy.version ?? "—")}</span>}</div>
+          {policyError ? <p className="muted">{policyError}</p> : policy ? <PolicyLimits record={policy} /> : <Skeleton rows={4} />}
+        </Panel>
+
+        <Panel>
+          <div className="panel-top"><h2>Identity</h2><StatusBadge status={agent.status} /></div>
+          <dl className="kv">
+            <div><dt>Session key</dt><dd><code title={key}>{truncateMiddle(key, 10, 8)}</code>{key && <CopyButton value={key} />}</dd></div>
+            <div><dt>Agent ID</dt><dd><code>{agent.id}</code><CopyButton value={agent.id} /></dd></div>
             <div><dt>Mode</dt><dd>{agent.profile === "scripted-safe" ? "Careful" : agent.profile === "scripted-adaptive" ? "Adaptive" : agent.profile}</dd></div>
-            <div><dt>Added</dt><dd>{agent.created_at ? formatTimestamp(agent.created_at) : "—"}</dd></div>
-            {agent.died_at && <div><dt>Died</dt><dd>{formatTimestamp(agent.died_at)}{agent.death_cause ? ` · ${agent.death_cause}` : ""}</dd></div>}
+            <div><dt>Added</dt><dd className="num">{agent.created_at ? formatTimestamp(agent.created_at) : "—"}</dd></div>
+            {agent.died_at && <div><dt>Stopped</dt><dd className="num">{formatTimestamp(agent.died_at)}{agent.death_cause ? `, ${agent.death_cause.replace(/_/g, " ")}` : ""}</dd></div>}
           </dl>
-          <div className="row-actions">
-            <button className="button button-danger" type="button" disabled={demoMode || revokeBusy} onClick={() => void revoke()}>
-              {demoMode ? "Revoke unavailable in demo" : revokeBusy ? "Preparing…" : "Revoke session key"}
+          <div className="danger-row">
+            <p className="muted small">{demoMode ? "Revoking needs an owner signature, so it is off in the demo." : "Revoking stops this agent from acting once the owner-signed operation is confirmed."}</p>
+            <button className="button button-danger" type="button" disabled={demoMode || revokeBusy || agent.status !== "active"} onClick={() => void revoke()}>
+              {revokeBusy ? "Preparing…" : agent.status === "active" ? "Revoke session key" : "Key not active"}
             </button>
           </div>
           {revokeError && <Alert>{revokeError}</Alert>}
         </Panel>
-
-        <Panel index={2} className="bento-counts">
-          <div className="panel-top"><h2>Policy</h2></div>
-          {policyError && <Alert kind="info">{policyError}</Alert>}
-          {policy ? (
-            <>
-              <dl className="kv-ledger">
-                <div><dt>Version</dt><dd className="num">{String(policy.version ?? "—")}</dd></div>
-                <div><dt>Policy hash</dt><dd><code className="break-all">{String(policy.policyHash ?? "—")}</code></dd></div>
-                <div><dt>Tx</dt><dd>{explorerTxUrl(typeof policy.txHash === "string" ? policy.txHash : null) ? <a href={explorerTxUrl(String(policy.txHash))!} target="_blank" rel="noreferrer" className="text-button">View ↗</a> : <code className="muted">none</code>}</dd></div>
-                <div><dt>Created</dt><dd>{typeof policy.createdAt === "number" ? formatTimestamp(policy.createdAt) : "—"}</dd></div>
-              </dl>
-              <details>
-                <summary>Policy JSON</summary>
-                <pre className="json-block">{JSON.stringify(policy.policy, null, 2)}</pre>
-              </details>
-            </>
-          ) : !policyError ? <Loading label="Loading policy" /> : null}
-        </Panel>
-
-        <Panel index={3} className="bento-events">
-          <div className="panel-top"><h2>Activity</h2></div>
-          {eventsError && <ErrorBlock error={new Error(eventsError)} />}
-          {!events && !eventsError && <Loading label="Loading activity" />}
-          {events && events.length === 0 && <Empty title="No activity for this agent">Events are recorded when the agent acts through the gateway.</Empty>}
-          {events && events.length > 0 && (
-            <ul className="event-list">
-              {events.slice().reverse().slice(0, 10).map((event, index) => (
-                <li key={String(event.id ?? index)} className="event-row">
-                  <div className="event-main">
-                    <span className="event-kind">{String(event.kind ?? "event").replace(/_/g, " ")}</span>
-                    {typeof event.amount === "string" && (
-                      <span className="num">{formatAtomic(event.amount)} USDC</span>
-                    )}
-                  </div>
-                  <div className="event-meta">
-                    <StatusBadge status={typeof event.decision === "string" ? event.decision : undefined} />
-                    <span className="muted small num">{formatTimestamp(Number(event.ts))}</span>
-                  </div>
-                  {typeof event.reason === "string" && <p className="muted small event-reason">{event.reason}</p>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Panel>
       </div>
+
+      <Panel>
+        <div className="panel-top"><h2>Decisions and activity</h2><span className="muted small">Newest first</span></div>
+        {eventsError && <ErrorBlock error={new Error(eventsError)} />}
+        {!events && !eventsError && <Skeleton rows={4} />}
+        {agentEvents?.length === 0 && <Empty title="No activity yet">A receipt is added each time this agent proposes a payment.</Empty>}
+        {events && agentEvents && agentEvents.length > 0 && (
+          <DecisionLog events={agentEvents} chainOf={events} limit={10} expandable agentName={() => agent.name} sample={demoMode} />
+        )}
+      </Panel>
 
       <OwnerUserOperationDialog
         open={revokeOpen}

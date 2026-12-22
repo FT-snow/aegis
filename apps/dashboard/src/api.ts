@@ -109,7 +109,7 @@ export function formatAtomic(value: string | number | null | undefined, decimals
     const base = 10n ** BigInt(decimals);
     const whole = atomic / base;
     const fractional = (atomic % base).toString().padStart(decimals, "0").slice(0, maximumFractionDigits).replace(/0+$/, "");
-    return fractional ? `${whole.toLocaleString()}.${fractional}` : whole.toLocaleString();
+    return fractional ? `${whole.toLocaleString()}.${fractional.padEnd(2, "0")}` : whole.toLocaleString();
   } catch {
     return String(value);
   }

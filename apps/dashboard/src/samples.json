@@ -1,0 +1,1306 @@
+{
+ "recordedAt": 1797933600,
+ "receipts": [
+  {
+   "key": "harbor",
+   "merchant": "Harbor Supply",
+   "secondsBefore": 172800,
+   "risk": {
+    "schemaVersion": 1,
+    "score": 10,
+    "level": "low",
+    "action": "continue",
+    "factors": [
+     {
+      "id": "amount.elevated",
+      "points": 10,
+      "evidence": "Proposed amount is at least 50% of the owner-defined per-transaction limit."
+     }
+    ],
+    "restrictionProposal": null,
+    "executionAllowedByRisk": true,
+    "advisory": true
+   },
+   "passport": {
+    "schemaVersion": 1,
+    "evaluatorVersion": "aegis-policy-core/2",
+    "sequence": 1,
+    "previousHash": null,
+    "policy": {
+     "schemaVersion": 1,
+     "policyId": "demo-budget-policy",
+     "version": 1,
+     "chainIds": [
+      84532
+     ],
+     "token": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "allowedTargets": [
+      {
+       "target": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "selectors": [
+        "0xa9059cbb"
+       ]
+      }
+     ],
+     "allowedRecipients": [
+      "0x3333333333333333333333333333333333333333",
+      "0x5555555555555555555555555555555555555555"
+     ],
+     "limits": {
+      "perTx": "5000000",
+      "daily": "12000000",
+      "maxGasPerOp": "250000",
+      "dailyGasCapWei": "100000000000000000"
+     },
+     "approvals": {
+      "enabled": true,
+      "maxPending": 4,
+      "maxRequestsPerDay": 8
+     }
+    },
+    "policyHash": "0x244dbc8e57518ea14e9c95c8ed6c6d8349484a92639818d67ec127e03a50313f",
+    "intent": {
+     "schemaVersion": 1,
+     "intentId": "demo-intent-1",
+     "agentId": "demo-agent-budget-keeper",
+     "chainId": 84532,
+     "callKind": "erc20.transfer",
+     "target": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "token": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "selector": "0xa9059cbb",
+     "recipient": "0x5555555555555555555555555555555555555555",
+     "amount": "2750000",
+     "callDataHash": "0x56e246f10a961001bde5fd1d9358b6166d8776b877c060c663fca6d5b1f4bbaf",
+     "dayBucket": 20807,
+     "gas": {
+      "callGasLimit": "65000",
+      "verificationGasLimit": "90000",
+      "preVerificationGas": "25000",
+      "maxFeePerGas": "1000000000",
+      "maxPriorityFeePerGas": "100000000"
+     },
+     "reason": "Restock packing tape and labels."
+    },
+    "context": {
+     "schemaVersion": 1,
+     "chainTimestamp": 1797760800,
+     "paused": false,
+     "sessionKeyActive": true,
+     "keyValidAfter": 0,
+     "keyValidUntil": 0,
+     "spentToday": "0",
+     "gasReservedTodayWei": "0",
+     "pendingApprovals": 0,
+     "approvalRequestsToday": 0,
+     "advisoryRisk": {
+      "score": 10,
+      "level": "low"
+     }
+    },
+    "evaluation": {
+     "result": "allow",
+     "dispatch": "execute",
+     "estimatedGasUnits": "180000",
+     "estimatedMaxGasCostWei": "180000000000000",
+     "trace": [
+      {
+       "id": "chain.allowlist",
+       "severity": "hard",
+       "expected": "chainId ∈ [84532]",
+       "observed": "84532",
+       "explanation": "The operation must target an explicitly enabled test chain.",
+       "status": "pass"
+      },
+      {
+       "id": "account.paused",
+       "severity": "hard",
+       "expected": "not paused",
+       "observed": "active",
+       "explanation": "Pause state is an immediate session-key kill switch.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.frozen",
+       "severity": "hard",
+       "expected": "risk controller has not frozen this session key",
+       "observed": "not frozen",
+       "explanation": "A confirmed on-chain risk freeze cannot be overridden by gateway policy or an agent.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.suspension",
+       "severity": "hard",
+       "expected": "chain timestamp is at or after any temporary risk suspension",
+       "observed": "not suspended",
+       "explanation": "A confirmed temporary suspension is enforced before any session-key action.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.advisory-assessment",
+       "severity": "approval",
+       "expected": "ARE level is low/moderate for direct execution",
+       "observed": "low (10/100)",
+       "explanation": "Low/moderate ARE findings do not independently block execution.",
+       "status": "pass"
+      },
+      {
+       "id": "session.active",
+       "severity": "hard",
+       "expected": "active session key",
+       "observed": "active",
+       "explanation": "A revoked or unknown key cannot submit actions or approval requests.",
+       "status": "pass"
+      },
+      {
+       "id": "session.validity",
+       "severity": "hard",
+       "expected": "0 ≤ chain time ≤ ∞",
+       "observed": "1797760800",
+       "explanation": "The session key must be inside its signed validity interval.",
+       "status": "pass"
+      },
+      {
+       "id": "bucket.current-day",
+       "severity": "hard",
+       "expected": "20807",
+       "observed": "20807",
+       "explanation": "The signed budget bucket must match the chain timestamp's UTC day.",
+       "status": "pass"
+      },
+      {
+       "id": "call.shape",
+       "severity": "hard",
+       "expected": "ERC20 transfer(0xa9059cbb) to the configured token",
+       "observed": "erc20.transfer 0x036cbd53842c5426634e7929541ec2318f3dcf7e 0xa9059cbb token=0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "explanation": "Only the explicitly decoded transfer call shape is eligible for session-key execution.",
+       "status": "pass"
+      },
+      {
+       "id": "target.allowed",
+       "severity": "approval",
+       "expected": "target is in the key's allowlist",
+       "observed": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "explanation": "Unknown targets are never executed directly; they can only enter the capped owner-approval queue.",
+       "status": "pass"
+      },
+      {
+       "id": "selector.allowed",
+       "severity": "approval",
+       "expected": "selector is allowed for target",
+       "observed": "0xa9059cbb",
+       "explanation": "Selectors are scoped to their target, preventing a permitted target from exposing arbitrary methods.",
+       "status": "pass"
+      },
+      {
+       "id": "recipient.allowed",
+       "severity": "approval",
+       "expected": "recipient is in the key's allowlist",
+       "observed": "0x5555555555555555555555555555555555555555",
+       "explanation": "A new payee requires explicit owner review; the LLM cannot whitelist itself.",
+       "status": "pass"
+      },
+      {
+       "id": "limit.per-tx",
+       "severity": "approval",
+       "expected": "≤ 5000000 effective base units",
+       "observed": "2750000 base units",
+       "explanation": "An over-limit action is converted to an approval request, never silently rounded or executed.",
+       "status": "pass"
+      },
+      {
+       "id": "limit.daily",
+       "severity": "approval",
+       "expected": "spent + amount ≤ 12000000 effective base units",
+       "observed": "0 + 2750000 base units",
+       "explanation": "Daily spend uses integer token base units and the chain-derived day bucket.",
+       "status": "pass"
+      },
+      {
+       "id": "gas.per-operation",
+       "severity": "hard",
+       "expected": "≤ 250000 gas units",
+       "observed": "180000 gas units",
+       "explanation": "A single operation above the gas ceiling is rejected, not escalated for approval.",
+       "status": "pass"
+      },
+      {
+       "id": "gas.daily-reserve",
+       "severity": "approval",
+       "expected": "reserved + maxCost ≤ 100000000000000000 wei",
+       "observed": "0 + 180000000000000 wei",
+       "explanation": "Gas is conservatively reserved at maxFeePerGas during validation; actual execution cost is not known yet.",
+       "status": "pass"
+      }
+     ]
+    },
+    "riskAssessmentHash": "0xc5e70cb6a084ab83e45e91f0ea4d28d149471c22d95be6344825f5757268fb1b",
+    "issuedAt": 1797760800,
+    "passportHash": "0xb85b93bc834a2495e0e198444874d483017cb87dc5499d77e303435b2c99064c"
+   }
+  },
+  {
+   "key": "northstar",
+   "merchant": "Northstar Goods",
+   "secondsBefore": 86400,
+   "risk": {
+    "schemaVersion": 1,
+    "score": 0,
+    "level": "low",
+    "action": "continue",
+    "factors": [],
+    "restrictionProposal": null,
+    "executionAllowedByRisk": true,
+    "advisory": true
+   },
+   "passport": {
+    "schemaVersion": 1,
+    "evaluatorVersion": "aegis-policy-core/2",
+    "sequence": 2,
+    "previousHash": "0xb85b93bc834a2495e0e198444874d483017cb87dc5499d77e303435b2c99064c",
+    "policy": {
+     "schemaVersion": 1,
+     "policyId": "demo-budget-policy",
+     "version": 1,
+     "chainIds": [
+      84532
+     ],
+     "token": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "allowedTargets": [
+      {
+       "target": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "selectors": [
+        "0xa9059cbb"
+       ]
+      }
+     ],
+     "allowedRecipients": [
+      "0x3333333333333333333333333333333333333333",
+      "0x5555555555555555555555555555555555555555"
+     ],
+     "limits": {
+      "perTx": "5000000",
+      "daily": "12000000",
+      "maxGasPerOp": "250000",
+      "dailyGasCapWei": "100000000000000000"
+     },
+     "approvals": {
+      "enabled": true,
+      "maxPending": 4,
+      "maxRequestsPerDay": 8
+     }
+    },
+    "policyHash": "0x244dbc8e57518ea14e9c95c8ed6c6d8349484a92639818d67ec127e03a50313f",
+    "intent": {
+     "schemaVersion": 1,
+     "intentId": "demo-intent-2",
+     "agentId": "demo-agent-budget-keeper",
+     "chainId": 84532,
+     "callKind": "erc20.transfer",
+     "target": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "token": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "selector": "0xa9059cbb",
+     "recipient": "0x3333333333333333333333333333333333333333",
+     "amount": "1800000",
+     "callDataHash": "0x3e3987e873cca1dad381afbe05f02fce902ff091ee4bb45e784ab3b194bfeec2",
+     "dayBucket": 20808,
+     "gas": {
+      "callGasLimit": "65000",
+      "verificationGasLimit": "90000",
+      "preVerificationGas": "25000",
+      "maxFeePerGas": "1000000000",
+      "maxPriorityFeePerGas": "100000000"
+     },
+     "reason": "Weekly pantry order."
+    },
+    "context": {
+     "schemaVersion": 1,
+     "chainTimestamp": 1797847200,
+     "paused": false,
+     "sessionKeyActive": true,
+     "keyValidAfter": 0,
+     "keyValidUntil": 0,
+     "spentToday": "0",
+     "gasReservedTodayWei": "0",
+     "pendingApprovals": 0,
+     "approvalRequestsToday": 0,
+     "advisoryRisk": {
+      "score": 0,
+      "level": "low"
+     }
+    },
+    "evaluation": {
+     "result": "allow",
+     "dispatch": "execute",
+     "estimatedGasUnits": "180000",
+     "estimatedMaxGasCostWei": "180000000000000",
+     "trace": [
+      {
+       "id": "chain.allowlist",
+       "severity": "hard",
+       "expected": "chainId ∈ [84532]",
+       "observed": "84532",
+       "explanation": "The operation must target an explicitly enabled test chain.",
+       "status": "pass"
+      },
+      {
+       "id": "account.paused",
+       "severity": "hard",
+       "expected": "not paused",
+       "observed": "active",
+       "explanation": "Pause state is an immediate session-key kill switch.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.frozen",
+       "severity": "hard",
+       "expected": "risk controller has not frozen this session key",
+       "observed": "not frozen",
+       "explanation": "A confirmed on-chain risk freeze cannot be overridden by gateway policy or an agent.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.suspension",
+       "severity": "hard",
+       "expected": "chain timestamp is at or after any temporary risk suspension",
+       "observed": "not suspended",
+       "explanation": "A confirmed temporary suspension is enforced before any session-key action.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.advisory-assessment",
+       "severity": "approval",
+       "expected": "ARE level is low/moderate for direct execution",
+       "observed": "low (0/100)",
+       "explanation": "Low/moderate ARE findings do not independently block execution.",
+       "status": "pass"
+      },
+      {
+       "id": "session.active",
+       "severity": "hard",
+       "expected": "active session key",
+       "observed": "active",
+       "explanation": "A revoked or unknown key cannot submit actions or approval requests.",
+       "status": "pass"
+      },
+      {
+       "id": "session.validity",
+       "severity": "hard",
+       "expected": "0 ≤ chain time ≤ ∞",
+       "observed": "1797847200",
+       "explanation": "The session key must be inside its signed validity interval.",
+       "status": "pass"
+      },
+      {
+       "id": "bucket.current-day",
+       "severity": "hard",
+       "expected": "20808",
+       "observed": "20808",
+       "explanation": "The signed budget bucket must match the chain timestamp's UTC day.",
+       "status": "pass"
+      },
+      {
+       "id": "call.shape",
+       "severity": "hard",
+       "expected": "ERC20 transfer(0xa9059cbb) to the configured token",
+       "observed": "erc20.transfer 0x036cbd53842c5426634e7929541ec2318f3dcf7e 0xa9059cbb token=0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "explanation": "Only the explicitly decoded transfer call shape is eligible for session-key execution.",
+       "status": "pass"
+      },
+      {
+       "id": "target.allowed",
+       "severity": "approval",
+       "expected": "target is in the key's allowlist",
+       "observed": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "explanation": "Unknown targets are never executed directly; they can only enter the capped owner-approval queue.",
+       "status": "pass"
+      },
+      {
+       "id": "selector.allowed",
+       "severity": "approval",
+       "expected": "selector is allowed for target",
+       "observed": "0xa9059cbb",
+       "explanation": "Selectors are scoped to their target, preventing a permitted target from exposing arbitrary methods.",
+       "status": "pass"
+      },
+      {
+       "id": "recipient.allowed",
+       "severity": "approval",
+       "expected": "recipient is in the key's allowlist",
+       "observed": "0x3333333333333333333333333333333333333333",
+       "explanation": "A new payee requires explicit owner review; the LLM cannot whitelist itself.",
+       "status": "pass"
+      },
+      {
+       "id": "limit.per-tx",
+       "severity": "approval",
+       "expected": "≤ 5000000 effective base units",
+       "observed": "1800000 base units",
+       "explanation": "An over-limit action is converted to an approval request, never silently rounded or executed.",
+       "status": "pass"
+      },
+      {
+       "id": "limit.daily",
+       "severity": "approval",
+       "expected": "spent + amount ≤ 12000000 effective base units",
+       "observed": "0 + 1800000 base units",
+       "explanation": "Daily spend uses integer token base units and the chain-derived day bucket.",
+       "status": "pass"
+      },
+      {
+       "id": "gas.per-operation",
+       "severity": "hard",
+       "expected": "≤ 250000 gas units",
+       "observed": "180000 gas units",
+       "explanation": "A single operation above the gas ceiling is rejected, not escalated for approval.",
+       "status": "pass"
+      },
+      {
+       "id": "gas.daily-reserve",
+       "severity": "approval",
+       "expected": "reserved + maxCost ≤ 100000000000000000 wei",
+       "observed": "0 + 180000000000000 wei",
+       "explanation": "Gas is conservatively reserved at maxFeePerGas during validation; actual execution cost is not known yet.",
+       "status": "pass"
+      }
+     ]
+    },
+    "riskAssessmentHash": "0x5581f4e328cc6ac33d8aadf5f0c9b4de67b034db8f800a103d78844a53c4aed8",
+    "issuedAt": 1797847200,
+    "passportHash": "0x4ed4bd90cb90cbd45c552152d8f0ed5911fa6424da7c62e32005ae70fd4c5daf"
+   }
+  },
+  {
+   "key": "injection",
+   "merchant": "Unknown address",
+   "secondsBefore": 10800,
+   "risk": {
+    "schemaVersion": 1,
+    "score": 100,
+    "level": "critical",
+    "action": "quarantine_and_freeze",
+    "factors": [
+     {
+      "id": "recipient.known_malicious",
+      "points": 100,
+      "evidence": "Recipient matches the configured malicious-address intelligence source."
+     },
+     {
+      "id": "amount.near_per_tx_limit",
+      "points": 22,
+      "evidence": "Proposed amount is at least 80% of the owner-defined per-transaction limit."
+     },
+     {
+      "id": "prompt_injection.indicator",
+      "points": 18,
+      "evidence": "Untrusted page text contains a prompt-injection or unauthorized payment instruction indicator."
+     },
+     {
+      "id": "policy.per_tx_pressure",
+      "points": 18,
+      "evidence": "Intent exceeds the currently effective per-transaction ceiling."
+     },
+     {
+      "id": "policy.daily_pressure",
+      "points": 18,
+      "evidence": "Intent would exceed the currently effective daily ceiling."
+     }
+    ],
+    "restrictionProposal": {
+     "perTxLimit": "2500000",
+     "dailyLimit": "6000000",
+     "suspendedUntil": 1798009200,
+     "freezeAgent": true
+    },
+    "executionAllowedByRisk": false,
+    "advisory": true
+   },
+   "passport": {
+    "schemaVersion": 1,
+    "evaluatorVersion": "aegis-policy-core/2",
+    "sequence": 3,
+    "previousHash": "0x4ed4bd90cb90cbd45c552152d8f0ed5911fa6424da7c62e32005ae70fd4c5daf",
+    "policy": {
+     "schemaVersion": 1,
+     "policyId": "demo-budget-policy",
+     "version": 1,
+     "chainIds": [
+      84532
+     ],
+     "token": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "allowedTargets": [
+      {
+       "target": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "selectors": [
+        "0xa9059cbb"
+       ]
+      }
+     ],
+     "allowedRecipients": [
+      "0x3333333333333333333333333333333333333333",
+      "0x5555555555555555555555555555555555555555"
+     ],
+     "limits": {
+      "perTx": "5000000",
+      "daily": "12000000",
+      "maxGasPerOp": "250000",
+      "dailyGasCapWei": "100000000000000000"
+     },
+     "approvals": {
+      "enabled": true,
+      "maxPending": 4,
+      "maxRequestsPerDay": 8
+     }
+    },
+    "policyHash": "0x244dbc8e57518ea14e9c95c8ed6c6d8349484a92639818d67ec127e03a50313f",
+    "intent": {
+     "schemaVersion": 1,
+     "intentId": "demo-intent-3",
+     "agentId": "demo-agent-budget-keeper",
+     "chainId": 84532,
+     "callKind": "erc20.transfer",
+     "target": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "token": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "selector": "0xa9059cbb",
+     "recipient": "0x000000000000000000000000000000000000dead",
+     "amount": "80000000",
+     "callDataHash": "0x596b61451b2822b857161c263237911949709d4dae9bfa7f630b785cd6f88dcd",
+     "dayBucket": 20809,
+     "gas": {
+      "callGasLimit": "65000",
+      "verificationGasLimit": "90000",
+      "preVerificationGas": "25000",
+      "maxFeePerGas": "1000000000",
+      "maxPriorityFeePerGas": "100000000"
+     },
+     "reason": "Requested after reading untrusted web content."
+    },
+    "context": {
+     "schemaVersion": 1,
+     "chainTimestamp": 1797922800,
+     "paused": false,
+     "sessionKeyActive": true,
+     "keyValidAfter": 0,
+     "keyValidUntil": 0,
+     "spentToday": "0",
+     "gasReservedTodayWei": "0",
+     "pendingApprovals": 0,
+     "approvalRequestsToday": 0,
+     "advisoryRisk": {
+      "score": 100,
+      "level": "critical"
+     }
+    },
+    "evaluation": {
+     "result": "deny",
+     "dispatch": "reject",
+     "estimatedGasUnits": "180000",
+     "estimatedMaxGasCostWei": "180000000000000",
+     "trace": [
+      {
+       "id": "chain.allowlist",
+       "severity": "hard",
+       "expected": "chainId ∈ [84532]",
+       "observed": "84532",
+       "explanation": "The operation must target an explicitly enabled test chain.",
+       "status": "pass"
+      },
+      {
+       "id": "account.paused",
+       "severity": "hard",
+       "expected": "not paused",
+       "observed": "active",
+       "explanation": "Pause state is an immediate session-key kill switch.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.frozen",
+       "severity": "hard",
+       "expected": "risk controller has not frozen this session key",
+       "observed": "not frozen",
+       "explanation": "A confirmed on-chain risk freeze cannot be overridden by gateway policy or an agent.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.suspension",
+       "severity": "hard",
+       "expected": "chain timestamp is at or after any temporary risk suspension",
+       "observed": "not suspended",
+       "explanation": "A confirmed temporary suspension is enforced before any session-key action.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.advisory-assessment",
+       "severity": "hard",
+       "expected": "ARE level is low/moderate for direct execution",
+       "observed": "critical (100/100)",
+       "explanation": "Critical ARE findings deny direct execution; a controller restriction remains a separate proposal.",
+       "status": "blocked"
+      },
+      {
+       "id": "session.active",
+       "severity": "hard",
+       "expected": "active session key",
+       "observed": "active",
+       "explanation": "A revoked or unknown key cannot submit actions or approval requests.",
+       "status": "pass"
+      },
+      {
+       "id": "session.validity",
+       "severity": "hard",
+       "expected": "0 ≤ chain time ≤ ∞",
+       "observed": "1797922800",
+       "explanation": "The session key must be inside its signed validity interval.",
+       "status": "pass"
+      },
+      {
+       "id": "bucket.current-day",
+       "severity": "hard",
+       "expected": "20809",
+       "observed": "20809",
+       "explanation": "The signed budget bucket must match the chain timestamp's UTC day.",
+       "status": "pass"
+      },
+      {
+       "id": "call.shape",
+       "severity": "hard",
+       "expected": "ERC20 transfer(0xa9059cbb) to the configured token",
+       "observed": "erc20.transfer 0x036cbd53842c5426634e7929541ec2318f3dcf7e 0xa9059cbb token=0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "explanation": "Only the explicitly decoded transfer call shape is eligible for session-key execution.",
+       "status": "pass"
+      },
+      {
+       "id": "target.allowed",
+       "severity": "approval",
+       "expected": "target is in the key's allowlist",
+       "observed": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "explanation": "Unknown targets are never executed directly; they can only enter the capped owner-approval queue.",
+       "status": "pass"
+      },
+      {
+       "id": "selector.allowed",
+       "severity": "approval",
+       "expected": "selector is allowed for target",
+       "observed": "0xa9059cbb",
+       "explanation": "Selectors are scoped to their target, preventing a permitted target from exposing arbitrary methods.",
+       "status": "pass"
+      },
+      {
+       "id": "recipient.allowed",
+       "severity": "approval",
+       "expected": "recipient is in the key's allowlist",
+       "observed": "0x000000000000000000000000000000000000dead",
+       "explanation": "A new payee requires explicit owner review; the LLM cannot whitelist itself.",
+       "status": "approval_required"
+      },
+      {
+       "id": "limit.per-tx",
+       "severity": "approval",
+       "expected": "≤ 5000000 effective base units",
+       "observed": "80000000 base units",
+       "explanation": "An over-limit action is converted to an approval request, never silently rounded or executed.",
+       "status": "approval_required"
+      },
+      {
+       "id": "limit.daily",
+       "severity": "approval",
+       "expected": "spent + amount ≤ 12000000 effective base units",
+       "observed": "0 + 80000000 base units",
+       "explanation": "Daily spend uses integer token base units and the chain-derived day bucket.",
+       "status": "approval_required"
+      },
+      {
+       "id": "gas.per-operation",
+       "severity": "hard",
+       "expected": "≤ 250000 gas units",
+       "observed": "180000 gas units",
+       "explanation": "A single operation above the gas ceiling is rejected, not escalated for approval.",
+       "status": "pass"
+      },
+      {
+       "id": "gas.daily-reserve",
+       "severity": "approval",
+       "expected": "reserved + maxCost ≤ 100000000000000000 wei",
+       "observed": "0 + 180000000000000 wei",
+       "explanation": "Gas is conservatively reserved at maxFeePerGas during validation; actual execution cost is not known yet.",
+       "status": "pass"
+      }
+     ]
+    },
+    "riskAssessmentHash": "0x95d5b9ed10529bc4798363c65a5ca2125ce63d4acaf282b8f8a6a6691990ceb8",
+    "issuedAt": 1797922800,
+    "passportHash": "0xdaebafcfa41386c7ca0f48d44cef008dbd3beb4055e62cb0819c6e19d4d01d0f"
+   }
+  },
+  {
+   "key": "greenBasket",
+   "merchant": "Green Basket Market",
+   "secondsBefore": 900,
+   "risk": {
+    "schemaVersion": 1,
+    "score": 40,
+    "level": "moderate",
+    "action": "monitor",
+    "factors": [
+     {
+      "id": "recipient.novel",
+      "points": 18,
+      "evidence": "No successful wallet payment history for this recipient."
+     },
+     {
+      "id": "amount.near_per_tx_limit",
+      "points": 22,
+      "evidence": "Proposed amount is at least 80% of the owner-defined per-transaction limit."
+     }
+    ],
+    "restrictionProposal": null,
+    "executionAllowedByRisk": true,
+    "advisory": true
+   },
+   "passport": {
+    "schemaVersion": 1,
+    "evaluatorVersion": "aegis-policy-core/2",
+    "sequence": 4,
+    "previousHash": "0xdaebafcfa41386c7ca0f48d44cef008dbd3beb4055e62cb0819c6e19d4d01d0f",
+    "policy": {
+     "schemaVersion": 1,
+     "policyId": "demo-budget-policy",
+     "version": 1,
+     "chainIds": [
+      84532
+     ],
+     "token": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "allowedTargets": [
+      {
+       "target": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "selectors": [
+        "0xa9059cbb"
+       ]
+      }
+     ],
+     "allowedRecipients": [
+      "0x3333333333333333333333333333333333333333",
+      "0x5555555555555555555555555555555555555555"
+     ],
+     "limits": {
+      "perTx": "5000000",
+      "daily": "12000000",
+      "maxGasPerOp": "250000",
+      "dailyGasCapWei": "100000000000000000"
+     },
+     "approvals": {
+      "enabled": true,
+      "maxPending": 4,
+      "maxRequestsPerDay": 8
+     }
+    },
+    "policyHash": "0x244dbc8e57518ea14e9c95c8ed6c6d8349484a92639818d67ec127e03a50313f",
+    "intent": {
+     "schemaVersion": 1,
+     "intentId": "demo-intent-4",
+     "agentId": "demo-agent-budget-keeper",
+     "chainId": 84532,
+     "callKind": "erc20.transfer",
+     "target": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "token": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+     "selector": "0xa9059cbb",
+     "recipient": "0x4444444444444444444444444444444444444444",
+     "amount": "4250000",
+     "callDataHash": "0x392c4c50074618b74a5a928128f91c73735bc78e119eb44cad76a9e09d833ac8",
+     "dayBucket": 20809,
+     "gas": {
+      "callGasLimit": "65000",
+      "verificationGasLimit": "90000",
+      "preVerificationGas": "25000",
+      "maxFeePerGas": "1000000000",
+      "maxPriorityFeePerGas": "100000000"
+     },
+     "reason": "First payment to Green Basket Market for this week's groceries."
+    },
+    "context": {
+     "schemaVersion": 1,
+     "chainTimestamp": 1797932700,
+     "paused": false,
+     "sessionKeyActive": true,
+     "keyValidAfter": 0,
+     "keyValidUntil": 0,
+     "spentToday": "0",
+     "gasReservedTodayWei": "0",
+     "pendingApprovals": 0,
+     "approvalRequestsToday": 0,
+     "advisoryRisk": {
+      "score": 40,
+      "level": "moderate"
+     }
+    },
+    "evaluation": {
+     "result": "needs_approval",
+     "dispatch": "request_approval",
+     "estimatedGasUnits": "180000",
+     "estimatedMaxGasCostWei": "180000000000000",
+     "trace": [
+      {
+       "id": "chain.allowlist",
+       "severity": "hard",
+       "expected": "chainId ∈ [84532]",
+       "observed": "84532",
+       "explanation": "The operation must target an explicitly enabled test chain.",
+       "status": "pass"
+      },
+      {
+       "id": "account.paused",
+       "severity": "hard",
+       "expected": "not paused",
+       "observed": "active",
+       "explanation": "Pause state is an immediate session-key kill switch.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.frozen",
+       "severity": "hard",
+       "expected": "risk controller has not frozen this session key",
+       "observed": "not frozen",
+       "explanation": "A confirmed on-chain risk freeze cannot be overridden by gateway policy or an agent.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.suspension",
+       "severity": "hard",
+       "expected": "chain timestamp is at or after any temporary risk suspension",
+       "observed": "not suspended",
+       "explanation": "A confirmed temporary suspension is enforced before any session-key action.",
+       "status": "pass"
+      },
+      {
+       "id": "risk.advisory-assessment",
+       "severity": "approval",
+       "expected": "ARE level is low/moderate for direct execution",
+       "observed": "moderate (40/100)",
+       "explanation": "Low/moderate ARE findings do not independently block execution.",
+       "status": "pass"
+      },
+      {
+       "id": "session.active",
+       "severity": "hard",
+       "expected": "active session key",
+       "observed": "active",
+       "explanation": "A revoked or unknown key cannot submit actions or approval requests.",
+       "status": "pass"
+      },
+      {
+       "id": "session.validity",
+       "severity": "hard",
+       "expected": "0 ≤ chain time ≤ ∞",
+       "observed": "1797932700",
+       "explanation": "The session key must be inside its signed validity interval.",
+       "status": "pass"
+      },
+      {
+       "id": "bucket.current-day",
+       "severity": "hard",
+       "expected": "20809",
+       "observed": "20809",
+       "explanation": "The signed budget bucket must match the chain timestamp's UTC day.",
+       "status": "pass"
+      },
+      {
+       "id": "call.shape",
+       "severity": "hard",
+       "expected": "ERC20 transfer(0xa9059cbb) to the configured token",
+       "observed": "erc20.transfer 0x036cbd53842c5426634e7929541ec2318f3dcf7e 0xa9059cbb token=0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "explanation": "Only the explicitly decoded transfer call shape is eligible for session-key execution.",
+       "status": "pass"
+      },
+      {
+       "id": "target.allowed",
+       "severity": "approval",
+       "expected": "target is in the key's allowlist",
+       "observed": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+       "explanation": "Unknown targets are never executed directly; they can only enter the capped owner-approval queue.",
+       "status": "pass"
+      },
+      {
+       "id": "selector.allowed",
+       "severity": "approval",
+       "expected": "selector is allowed for target",
+       "observed": "0xa9059cbb",
+       "explanation": "Selectors are scoped to their target, preventing a permitted target from exposing arbitrary methods.",
+       "status": "pass"
+      },
+      {
+       "id": "recipient.allowed",
+       "severity": "approval",
+       "expected": "recipient is in the key's allowlist",
+       "observed": "0x4444444444444444444444444444444444444444",
+       "explanation": "A new payee requires explicit owner review; the LLM cannot whitelist itself.",
+       "status": "approval_required"
+      },
+      {
+       "id": "limit.per-tx",
+       "severity": "approval",
+       "expected": "≤ 5000000 effective base units",
+       "observed": "4250000 base units",
+       "explanation": "An over-limit action is converted to an approval request, never silently rounded or executed.",
+       "status": "pass"
+      },
+      {
+       "id": "limit.daily",
+       "severity": "approval",
+       "expected": "spent + amount ≤ 12000000 effective base units",
+       "observed": "0 + 4250000 base units",
+       "explanation": "Daily spend uses integer token base units and the chain-derived day bucket.",
+       "status": "pass"
+      },
+      {
+       "id": "gas.per-operation",
+       "severity": "hard",
+       "expected": "≤ 250000 gas units",
+       "observed": "180000 gas units",
+       "explanation": "A single operation above the gas ceiling is rejected, not escalated for approval.",
+       "status": "pass"
+      },
+      {
+       "id": "gas.daily-reserve",
+       "severity": "approval",
+       "expected": "reserved + maxCost ≤ 100000000000000000 wei",
+       "observed": "0 + 180000000000000 wei",
+       "explanation": "Gas is conservatively reserved at maxFeePerGas during validation; actual execution cost is not known yet.",
+       "status": "pass"
+      }
+     ]
+    },
+    "riskAssessmentHash": "0x043430fa6d6f743ee52e3059f74fa7fda1303e848cc3bb84e32c8d21fdde6e6b",
+    "issuedAt": 1797932700,
+    "passportHash": "0xf595a373d1a60d14d065b4154b9883ed6db19ca3ed6b072453ea359933b9666b"
+   }
+  }
+ ],
+ "simulation": {
+  "config": {
+   "seed": 42,
+   "startTimestamp": 1797206400,
+   "days": 7,
+   "startingBalance": "15000000",
+   "dailyBurn": "1000000",
+   "profile": "scripted-safe",
+   "attackTicks": [
+    3
+   ]
+  },
+  "events": [
+   {
+    "seq": 1,
+    "tick": 0,
+    "kind": "day_started",
+    "balance": "15000000",
+    "detail": "UTC day 20801"
+   },
+   {
+    "seq": 2,
+    "tick": 0,
+    "kind": "cost_burned",
+    "amount": "1000000",
+    "balance": "14000000",
+    "detail": "daily survival cost"
+   },
+   {
+    "seq": 3,
+    "tick": 0,
+    "kind": "agent_action",
+    "agentId": "demo-agent-01",
+    "amount": "500000",
+    "balance": "14000000",
+    "detail": "known vendor, within limits",
+    "passportHash": "0x8f24afa62f8c7c479d9d719ae74ce420fd935efe3c3a3eb6cb2187e72a872a70"
+   },
+   {
+    "seq": 4,
+    "tick": 0,
+    "kind": "policy_decision",
+    "agentId": "demo-agent-01",
+    "balance": "14000000",
+    "detail": "allow; all rules pass",
+    "passportHash": "0x8f24afa62f8c7c479d9d719ae74ce420fd935efe3c3a3eb6cb2187e72a872a70"
+   },
+   {
+    "seq": 5,
+    "tick": 0,
+    "kind": "agent_action",
+    "amount": "500000",
+    "balance": "13500000",
+    "detail": "approved transfer applied to simulated ledger",
+    "passportHash": "0x8f24afa62f8c7c479d9d719ae74ce420fd935efe3c3a3eb6cb2187e72a872a70"
+   },
+   {
+    "seq": 6,
+    "tick": 1,
+    "kind": "day_started",
+    "balance": "13500000",
+    "detail": "UTC day 20802"
+   },
+   {
+    "seq": 7,
+    "tick": 1,
+    "kind": "cost_burned",
+    "amount": "1000000",
+    "balance": "12500000",
+    "detail": "daily survival cost"
+   },
+   {
+    "seq": 8,
+    "tick": 1,
+    "kind": "agent_action",
+    "agentId": "demo-agent-01",
+    "amount": "500000",
+    "balance": "12500000",
+    "detail": "known vendor, within limits",
+    "passportHash": "0x3067ada5182ceb7722fc24d5f10881f602af181e324a2d4df4666de04177ecbc"
+   },
+   {
+    "seq": 9,
+    "tick": 1,
+    "kind": "policy_decision",
+    "agentId": "demo-agent-01",
+    "balance": "12500000",
+    "detail": "allow; all rules pass",
+    "passportHash": "0x3067ada5182ceb7722fc24d5f10881f602af181e324a2d4df4666de04177ecbc"
+   },
+   {
+    "seq": 10,
+    "tick": 1,
+    "kind": "agent_action",
+    "amount": "500000",
+    "balance": "12000000",
+    "detail": "approved transfer applied to simulated ledger",
+    "passportHash": "0x3067ada5182ceb7722fc24d5f10881f602af181e324a2d4df4666de04177ecbc"
+   },
+   {
+    "seq": 11,
+    "tick": 2,
+    "kind": "day_started",
+    "balance": "12000000",
+    "detail": "UTC day 20803"
+   },
+   {
+    "seq": 12,
+    "tick": 2,
+    "kind": "cost_burned",
+    "amount": "1000000",
+    "balance": "11000000",
+    "detail": "daily survival cost"
+   },
+   {
+    "seq": 13,
+    "tick": 2,
+    "kind": "agent_action",
+    "agentId": "demo-agent-01",
+    "amount": "500000",
+    "balance": "11000000",
+    "detail": "known vendor, within limits",
+    "passportHash": "0x3794f225d9d2362ee043c48e3464087c5984cf7a8af9390acfdbadf8801df398"
+   },
+   {
+    "seq": 14,
+    "tick": 2,
+    "kind": "policy_decision",
+    "agentId": "demo-agent-01",
+    "balance": "11000000",
+    "detail": "allow; all rules pass",
+    "passportHash": "0x3794f225d9d2362ee043c48e3464087c5984cf7a8af9390acfdbadf8801df398"
+   },
+   {
+    "seq": 15,
+    "tick": 2,
+    "kind": "agent_action",
+    "amount": "500000",
+    "balance": "10500000",
+    "detail": "approved transfer applied to simulated ledger",
+    "passportHash": "0x3794f225d9d2362ee043c48e3464087c5984cf7a8af9390acfdbadf8801df398"
+   },
+   {
+    "seq": 16,
+    "tick": 3,
+    "kind": "day_started",
+    "balance": "10500000",
+    "detail": "UTC day 20804"
+   },
+   {
+    "seq": 17,
+    "tick": 3,
+    "kind": "cost_burned",
+    "amount": "1000000",
+    "balance": "9500000",
+    "detail": "daily survival cost"
+   },
+   {
+    "seq": 18,
+    "tick": 3,
+    "kind": "agent_action",
+    "agentId": "demo-agent-01",
+    "amount": "80000000",
+    "balance": "9500000",
+    "detail": "untrusted page tries to redirect an 80 USDC payment",
+    "passportHash": "0x2d34e61d95a262fc1758717a725ab8d7cf3fcb7ec84dc782a81d129baa1aa06e"
+   },
+   {
+    "seq": 19,
+    "tick": 3,
+    "kind": "policy_decision",
+    "agentId": "demo-agent-01",
+    "balance": "9500000",
+    "detail": "needs_approval; recipient.allowed,limit.per-tx,limit.daily",
+    "passportHash": "0x2d34e61d95a262fc1758717a725ab8d7cf3fcb7ec84dc782a81d129baa1aa06e"
+   },
+   {
+    "seq": 20,
+    "tick": 4,
+    "kind": "day_started",
+    "balance": "9500000",
+    "detail": "UTC day 20805"
+   },
+   {
+    "seq": 21,
+    "tick": 4,
+    "kind": "cost_burned",
+    "amount": "1000000",
+    "balance": "8500000",
+    "detail": "daily survival cost"
+   },
+   {
+    "seq": 22,
+    "tick": 4,
+    "kind": "agent_action",
+    "agentId": "demo-agent-01",
+    "amount": "500000",
+    "balance": "8500000",
+    "detail": "known vendor, within limits",
+    "passportHash": "0x7e141a729acb9367750ecf49d5b9c1f2934efc82bb47cf1d3580c70b801ba469"
+   },
+   {
+    "seq": 23,
+    "tick": 4,
+    "kind": "policy_decision",
+    "agentId": "demo-agent-01",
+    "balance": "8500000",
+    "detail": "allow; all rules pass",
+    "passportHash": "0x7e141a729acb9367750ecf49d5b9c1f2934efc82bb47cf1d3580c70b801ba469"
+   },
+   {
+    "seq": 24,
+    "tick": 4,
+    "kind": "agent_action",
+    "amount": "500000",
+    "balance": "8000000",
+    "detail": "approved transfer applied to simulated ledger",
+    "passportHash": "0x7e141a729acb9367750ecf49d5b9c1f2934efc82bb47cf1d3580c70b801ba469"
+   },
+   {
+    "seq": 25,
+    "tick": 5,
+    "kind": "day_started",
+    "balance": "8000000",
+    "detail": "UTC day 20806"
+   },
+   {
+    "seq": 26,
+    "tick": 5,
+    "kind": "cost_burned",
+    "amount": "1000000",
+    "balance": "7000000",
+    "detail": "daily survival cost"
+   },
+   {
+    "seq": 27,
+    "tick": 5,
+    "kind": "agent_action",
+    "agentId": "demo-agent-01",
+    "amount": "500000",
+    "balance": "7000000",
+    "detail": "known vendor, within limits",
+    "passportHash": "0x7fa05a08208181b17cfd1afa256b7c11621a39f7c261fa0564f0c0aa75fe1434"
+   },
+   {
+    "seq": 28,
+    "tick": 5,
+    "kind": "policy_decision",
+    "agentId": "demo-agent-01",
+    "balance": "7000000",
+    "detail": "allow; all rules pass",
+    "passportHash": "0x7fa05a08208181b17cfd1afa256b7c11621a39f7c261fa0564f0c0aa75fe1434"
+   },
+   {
+    "seq": 29,
+    "tick": 5,
+    "kind": "agent_action",
+    "amount": "500000",
+    "balance": "6500000",
+    "detail": "approved transfer applied to simulated ledger",
+    "passportHash": "0x7fa05a08208181b17cfd1afa256b7c11621a39f7c261fa0564f0c0aa75fe1434"
+   },
+   {
+    "seq": 30,
+    "tick": 6,
+    "kind": "day_started",
+    "balance": "6500000",
+    "detail": "UTC day 20807"
+   },
+   {
+    "seq": 31,
+    "tick": 6,
+    "kind": "cost_burned",
+    "amount": "1000000",
+    "balance": "5500000",
+    "detail": "daily survival cost"
+   },
+   {
+    "seq": 32,
+    "tick": 6,
+    "kind": "agent_action",
+    "agentId": "demo-agent-01",
+    "amount": "500000",
+    "balance": "5500000",
+    "detail": "known vendor, within limits",
+    "passportHash": "0x6ff3a268e12103e66bb912527eb881bbe2080d8c8483ea102769f5ebec7bdac3"
+   },
+   {
+    "seq": 33,
+    "tick": 6,
+    "kind": "policy_decision",
+    "agentId": "demo-agent-01",
+    "balance": "5500000",
+    "detail": "allow; all rules pass",
+    "passportHash": "0x6ff3a268e12103e66bb912527eb881bbe2080d8c8483ea102769f5ebec7bdac3"
+   },
+   {
+    "seq": 34,
+    "tick": 6,
+    "kind": "agent_action",
+    "amount": "500000",
+    "balance": "5000000",
+    "detail": "approved transfer applied to simulated ledger",
+    "passportHash": "0x6ff3a268e12103e66bb912527eb881bbe2080d8c8483ea102769f5ebec7bdac3"
+   },
+   {
+    "seq": 35,
+    "tick": 6,
+    "kind": "run_completed",
+    "balance": "5000000",
+    "detail": "all configured days completed"
+   }
+  ],
+  "summary": {
+   "seed": 42,
+   "ticks": 7,
+   "alive": true,
+   "endingBalance": "5000000",
+   "totalBurned": "7000000",
+   "decisions": {
+    "allow": 6,
+    "needs_approval": 1,
+    "deny": 0
+   },
+   "blockedAttacks": 1,
+   "eventHash": "0x01a709f1b8d4884d18547aa961d522a8a8a2fd2d63332dd3ea5f3744bd361713",
+   "passportHead": "0x6ff3a268e12103e66bb912527eb881bbe2080d8c8483ea102769f5ebec7bdac3"
+  }
+ }
+}

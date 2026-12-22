@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   ArrowLeftRight,
@@ -36,10 +36,12 @@ export type NavItem = {
 export function NavigationSheet({
   isOpen,
   navItems,
+  pending,
   onClose,
 }: {
   isOpen: boolean;
   navItems: NavItem[];
+  pending: number;
   onClose: () => void;
 }) {
   const { path } = useRouter();
@@ -83,10 +85,6 @@ export function NavigationSheet({
     };
   }, [isOpen, onClose]);
 
-  function onPanelKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
-    if (event.key === "Escape") onClose();
-  }
-
   return (
     <AnimatePresence>
       {isOpen && (
@@ -100,7 +98,8 @@ export function NavigationSheet({
           <motion.button
             type="button"
             className="navbar-02-sheet-backdrop"
-            aria-label="Close navigation"
+            aria-hidden="true"
+            tabIndex={-1}
             onClick={onClose}
             variants={{ closed: { opacity: 0 }, open: { opacity: 1 } }}
             transition={{ duration: reduceMotion ? 0.01 : 0.18 }}
@@ -117,7 +116,6 @@ export function NavigationSheet({
               open: { x: 0, opacity: 1 },
             }}
             transition={reduceMotion ? { duration: 0.01 } : { type: "spring", stiffness: 330, damping: 30 }}
-            onKeyDown={onPanelKeyDown}
           >
             <div className="navbar-02-sheet-heading">
               <h2>Pages</h2>
@@ -145,6 +143,7 @@ export function NavigationSheet({
                     >
                       <Icon size={18} strokeWidth={1.7} aria-hidden="true" />
                       <span>{item.name}</span>
+                      {item.href === "/approvals" && pending > 0 && <span className="nav-count num">{pending}<span className="sr-only"> waiting</span></span>}
                     </Link>
                   </motion.div>
                 );

@@ -1,67 +1,180 @@
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { HairlineHero } from "../hero";
 import { Link } from "../router";
 import { useAppData } from "../appdata";
 import { startDemoMode } from "../demo";
+import { Consequences, RequestFacts } from "../approval";
+import { FailingRules, PassportCard, usdc } from "../receipt";
+import { decisionLabel, type SampleReceipt } from "../passport";
+import { truncateMiddle } from "../format";
+import samples from "../samples.json";
+
+gsap.registerPlugin(ScrollTrigger);
+
+const RECEIPTS = samples.receipts as unknown as SampleReceipt[];
+const HELD = RECEIPTS[3];
+const DEMO_WALLET_ADDRESS = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+const LIMITS = [
+  ["Has it been audited?", "No. The contracts, the gateway and this dashboard are an unaudited prototype."],
+  ["Can I use real money?", "No. Aegis supports the Base Sepolia testnet only, and mainnet is rejected on purpose. Test tokens have no value."],
+  ["Is an “allowed” receipt enough to pay?", "No. The gateway's answer is advice. The account contract checks the session key, limits and allowlist again before anything moves."],
+  ["Who holds the keys?", "You do. Owner and session signing keys stay in the browser. Aegis never asks for your owner private key."],
+  ["Does the risk score change my limits?", "Not by itself. A proposed restriction does nothing until the risk controller signs it and it is confirmed on chain. It can only tighten."],
+  ["What is still unfinished?", "Live updates in the dashboard, the contract security test run, and a full acceptance test on the live testnet."],
+] as const;
+
+function ReceiptChain() {
+  const [openIndex, setOpenIndex] = useState(2);
+  return (
+    <ol className="chain" data-ui>
+      {RECEIPTS.map(({ passport, merchant }, index) => {
+        const label = decisionLabel(passport.evaluation.result);
+        const open = openIndex === index;
+        return (
+          <li key={passport.passportHash} className="chain-row" data-open={open}>
+            <button type="button" aria-expanded={open} aria-controls={`chain-${index}`} onClick={() => setOpenIndex(open ? -1 : index)}>
+              <span className="chain-name">{merchant}</span>
+              <span className="chain-amount num">{usdc(passport.intent.amount)}</span>
+              <span className="chain-status" data-tone={label.tone}>{label.text}</span>
+            </button>
+            <div id={`chain-${index}`} className="chain-detail" hidden={!open}>
+              <div>
+                <p>“{passport.intent.reason}”</p>
+                <FailingRules rules={passport.evaluation.trace} />
+              </div>
+              <dl>
+                <div><dt>Seal of no. {passport.sequence}</dt><dd><code>{truncateMiddle(passport.passportHash, 14, 10)}</code></dd></div>
+                <div><dt>{passport.previousHash ? `Contains the seal of no. ${passport.sequence - 1}` : "First in the chain"}</dt><dd><code>{passport.previousHash ? truncateMiddle(passport.previousHash, 14, 10) : "No earlier receipt"}</code></dd></div>
+              </dl>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
 
 export function Landing() {
-  const { authStatus } = useAppData();
-  const destination = authStatus === "authenticated" ? "/overview" : "/login";
-  const entryLabel = authStatus === "authenticated" ? "Open workspace" : "Enter AEGIS";
-  const heroRef = useRef<HTMLElement>(null);
+  const { authStatus, demoMode } = useAppData();
+  const signedIn = authStatus === "authenticated";
+  const root = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { document.title = "AEGIS · A receipt for every agent payment"; }, []);
 
   useLayoutEffect(() => {
-    if (!heroRef.current || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-
+    if (!root.current || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const context = gsap.context(() => {
-      gsap.timeline({ defaults: { ease: "power3.out" } })
-        .fromTo(".landing-title", { autoAlpha: 0, y: 26 }, { autoAlpha: 1, y: 0, duration: 0.75 })
-        .fromTo(".landing-description", { autoAlpha: 0, y: 14 }, { autoAlpha: 1, y: 0, duration: 0.45 }, "-=0.42")
-        .fromTo(".landing-actions", { autoAlpha: 0, y: 10 }, { autoAlpha: 1, y: 0, duration: 0.35 }, "-=0.28")
-        .fromTo(".hero-figure", { autoAlpha: 0, scale: 0.97 }, { autoAlpha: 1, scale: 1, duration: 0.85 }, "-=0.72");
-    }, heroRef);
-
+      gsap.from(".hero-copy > *", { autoAlpha: 0, y: 20, duration: 0.6, stagger: 0.08, ease: "power3.out" });
+      gsap.from(".hero-passport", { autoAlpha: 0, y: 36, rotation: 1.5, duration: 0.9, ease: "power3.out", delay: 0.1 });
+      gsap.utils.toArray<HTMLElement>("[data-rise]").forEach((group) => {
+        gsap.from(group.children, {
+          autoAlpha: 0, y: 24, duration: 0.6, stagger: 0.07, ease: "power3.out",
+          scrollTrigger: { trigger: group, start: "top 88%", once: true },
+        });
+      });
+    }, root);
     return () => context.revert();
   }, []);
 
   return (
-    <div className="landing">
+    <div className="landing" ref={root}>
       <a className="skip-link" href="#landing-main">Skip to content</a>
       <header className="landing-top">
         <Link to="/" className="landing-brand" aria-label="AEGIS home">AEGIS<span>.</span></Link>
-        <Link to={destination} className="landing-signin">{authStatus === "authenticated" ? "Workspace" : "Sign in"}<span aria-hidden="true">↗</span></Link>
+        <nav aria-label="Main">
+          <a href="#chain" className="landing-link landing-link-wide">Receipts</a>
+          <a href="#approve" className="landing-link landing-link-wide">Approvals</a>
+          <a href="#limits" className="landing-link">Limits</a>
+          <Link to={signedIn ? "/overview" : "/login"} className="landing-link">{signedIn ? "Workspace" : "Sign in"}</Link>
+        </nav>
       </header>
 
-      <main ref={heroRef} id="landing-main" className="landing-main">
-        <section className="landing-copy">
-          <p className="eyebrow"><span className="eyebrow-rule" aria-hidden="true" />Owner-governed agent finance</p>
-          <h1 className="landing-title">Your money.<br /><span>Your rules.</span></h1>
-          <p className="landing-description">
-            Give agents room to work. Keep every payment inside limits and approvals you control.
-          </p>
-          <div className="landing-actions">
-            <Link to={destination} className="button button-primary button-large">{entryLabel}<span aria-hidden="true">↗</span></Link>
-            <a href="/demo" className="button button-secondary button-large" onClick={() => startDemoMode()}>
-              Try Prakhar demo <span aria-hidden="true">↗</span>
-            </a>
+      <main id="landing-main">
+        <section className="hero">
+          <div className="hero-copy">
+            <h1>A receipt for every agent payment</h1>
+            <p className="lead">Aegis is a wallet for AI agents that follows your rules. Each payment an agent proposes is allowed, held for you or blocked, and the decision is sealed in a Decision Passport.</p>
+            <div className="hero-actions">
+              {demoMode
+                ? <Link to="/overview" className="button button-primary button-large">Return to the demo</Link>
+                : signedIn
+                  ? <Link to="/overview" className="button button-primary button-large">Open workspace</Link>
+                  : <a href="/demo" className="button button-primary button-large" onClick={() => startDemoMode()}>Try the demo</a>}
+              {!signedIn && <Link to="/login" className="button button-secondary button-large">Sign in</Link>}
+            </div>
+            <p className="hero-note"><strong>Testnet prototype, not audited.</strong> It runs on Base Sepolia with test tokens. The demo uses sample data and sends nothing.</p>
           </div>
-          <div className="landing-footnote" aria-label="Demo details">
-            <span aria-hidden="true" />Browser-only preview
-            <span aria-hidden="true" />No wallet connection
-            <span aria-hidden="true" />No transactions sent
+          <div className="hero-passport" data-ui>
+            <PassportCard
+              tamper sample headingLevel={2}
+              decision={HELD.passport.evaluation.result} amount={HELD.passport.intent.amount} recipient={HELD.passport.intent.recipient}
+              merchant={HELD.merchant} agentName="Budget Keeper" issuedAt={HELD.passport.issuedAt} rules={HELD.passport.evaluation.trace}
+              hash={HELD.passport.passportHash} receipt={HELD.passport} expectedPreviousHash={RECEIPTS[2].passport.passportHash}
+            />
           </div>
         </section>
 
-        <div className="landing-art" aria-label="A line-art relay connecting an agent to a protected wallet">
-          <div className="art-index">01 / AEGIS CONTROL PLANE <span>POLICY → ACTION</span></div>
-          <HairlineHero />
-          <div className="art-caption"><span className="art-caption-line" aria-hidden="true" />Every action answers to a rule.</div>
-        </div>
+        <section id="chain" className="landing-section">
+          <div className="section-head" data-rise>
+            <h2>Each receipt seals the last</h2>
+            <p>A passport contains the seal of the one before it. Edit or remove an old decision and every later link stops matching. These four samples were issued by the project's own policy evaluator.</p>
+          </div>
+          <ReceiptChain />
+        </section>
+
+        <section id="approve" className="landing-section approve">
+          <div className="section-side" data-rise>
+            <h2>Know what you approve</h2>
+            <p>When a payment falls outside the policy, it waits. You see the amount, the full address, the agent's reason and the exact rule that stopped it.</p>
+            <p>Approving is a single exception. It does not widen the agent's limits.</p>
+            <a href="/approvals" className="button button-secondary button-large" onClick={() => { if (!signedIn) startDemoMode(); }}>{signedIn ? "Open approvals" : "Decide this one in the demo"}</a>
+          </div>
+          <div className="panel request" data-ui>
+            <RequestFacts headingLevel={3} request={{
+              amount: HELD.passport.intent.amount, recipient: HELD.passport.intent.recipient, merchant: HELD.merchant, agentName: "Budget Keeper",
+              walletAddress: DEMO_WALLET_ADDRESS, reason: HELD.passport.intent.reason ?? "", rules: HELD.passport.evaluation.trace,
+            }} />
+            <Consequences simulated={false} request={{
+              amount: HELD.passport.intent.amount, recipient: HELD.passport.intent.recipient, merchant: HELD.merchant, agentName: "Budget Keeper",
+              walletAddress: DEMO_WALLET_ADDRESS, reason: "", rules: [],
+            }} />
+          </div>
+        </section>
+
+        <section className="landing-section authority">
+          <div className="authority-figure" aria-hidden="true"><HairlineHero /></div>
+          <div>
+            <h2>The contract has the last word</h2>
+            <ol className="path" data-rise>
+              <li><strong>The agent proposes.</strong> Its request is treated as untrusted, whatever the model says.</li>
+              <li><strong>The gateway checks.</strong> It compares the payment with your policy and scores the risk.</li>
+              <li><strong>The passport is sealed.</strong> Policy, payment, rule results and the previous seal go into one hash.</li>
+              <li><strong>The account contract enforces.</strong> It checks the signature, limits and allowlist itself. Only this step can move funds.</li>
+            </ol>
+          </div>
+        </section>
+
+        <section id="limits" className="landing-section">
+          <h2>What it is not, yet</h2>
+          <dl className="answers">
+            {LIMITS.map(([question, answer]) => <div key={question} data-rise><dt>{question}</dt><dd>{answer}</dd></div>)}
+          </dl>
+        </section>
       </main>
 
-      <footer className="landing-footer"><span>AEGIS · AGENT FINANCIAL CONTROL</span><span>LOCAL PREVIEW USES SAMPLE DATA</span></footer>
-
+      <footer className="landing-footer">
+        <div>
+          <p>Unaudited prototype on the Base Sepolia testnet. Do not send real funds.</p>
+          <nav aria-label="Footer">
+            {!demoMode && !signedIn && <a href="/demo" className="landing-link" onClick={() => startDemoMode()}>Try the demo</a>}
+            <Link to={signedIn ? "/overview" : "/login"} className="landing-link">{signedIn ? "Workspace" : "Sign in"}</Link>
+          </nav>
+        </div>
+        <p className="wordmark" aria-hidden="true">AEGIS<span>.</span></p>
+      </footer>
     </div>
   );
 }
