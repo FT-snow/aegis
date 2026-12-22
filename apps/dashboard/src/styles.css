@@ -67,6 +67,7 @@ code, pre { font-family: var(--font-code); }
 code { font-size: .92em; overflow-wrap: anywhere; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 small { font-size: var(--fs-small); }
+small code { font-size: 12px; }
 ::selection { background: var(--good); color: var(--paper-ink); }
 :focus-visible { outline: 2px solid var(--good); outline-offset: 3px; }
 main:focus { outline: none; }
@@ -133,7 +134,7 @@ main:focus { outline: none; }
 .panel-top-wrap { flex-wrap: wrap; }
 .panel > .muted + *, .panel > * + .muted { margin-top: 10px; }
 .two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
-.panel-column { display: flex; min-width: 0; flex-direction: column; gap: var(--gap); }
+.page-stack, .panel-column { display: flex; min-width: 0; flex-direction: column; gap: var(--gap); }
 .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: var(--gap); }
 .wallet-detail { grid-template-rows: auto 1fr; align-items: start; }
 .wallet-detail > :first-child { grid-row: span 2; }
