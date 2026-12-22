@@ -3,6 +3,7 @@ import gsap from "gsap";
 import { HairlineHero } from "../hero";
 import { Link } from "../router";
 import { useAppData } from "../appdata";
+import { startDemoMode } from "../demo";
 
 export function Landing() {
   const { authStatus } = useAppData();
@@ -34,19 +35,32 @@ export function Landing() {
 
       <main ref={heroRef} id="landing-main" className="landing-main">
         <section className="landing-copy">
+          <p className="eyebrow"><span className="eyebrow-rule" aria-hidden="true" />Owner-governed agent finance</p>
           <h1 className="landing-title">Your money.<br /><span>Your rules.</span></h1>
           <p className="landing-description">
-            Let agents act on approved tasks. Keep every wallet action inside limits you set.
+            Give agents room to work. Keep every payment inside limits and approvals you control.
           </p>
           <div className="landing-actions">
             <Link to={destination} className="button button-primary button-large">{entryLabel}<span aria-hidden="true">↗</span></Link>
+            <a href="/demo" className="button button-secondary button-large" onClick={() => startDemoMode()}>
+              Try Prakhar demo <span aria-hidden="true">↗</span>
+            </a>
+          </div>
+          <div className="landing-footnote" aria-label="Demo details">
+            <span aria-hidden="true" />Browser-only preview
+            <span aria-hidden="true" />No wallet connection
+            <span aria-hidden="true" />No transactions sent
           </div>
         </section>
 
         <div className="landing-art" aria-label="A line-art relay connecting an agent to a protected wallet">
+          <div className="art-index">01 / AEGIS CONTROL PLANE <span>POLICY → ACTION</span></div>
           <HairlineHero />
+          <div className="art-caption"><span className="art-caption-line" aria-hidden="true" />Every action answers to a rule.</div>
         </div>
       </main>
+
+      <footer className="landing-footer"><span>AEGIS · AGENT FINANCIAL CONTROL</span><span>LOCAL PREVIEW USES SAMPLE DATA</span></footer>
 
     </div>
   );

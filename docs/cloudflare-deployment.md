@@ -41,6 +41,8 @@ The files in `deployment/cloudflare/` are **templates**: substitute actual origi
 
 For production testnet use, set `APP_ENV=production`, `LAB_ENABLED=false`, and `ALLOWED_CHAIN_IDS=84532`. Mainnet is not supported. The dashboard does not need any private key; signing material stays client-side.
 
+`GET /api/health` reports the missing chain variables by name in `chain.missingConfiguration`; a configured response is not proof that a provider or testnet transaction works. Owner submission returns distinct `RPC_NOT_CONFIGURED` and `BUNDLER_NOT_CONFIGURED` errors, and counterfactual deployment also requires the configured factory address to match the enrolled factory.
+
 ## Common deployment/runtime failures
 
 | Error or symptom | Likely fix |

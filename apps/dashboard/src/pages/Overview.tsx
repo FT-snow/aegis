@@ -32,6 +32,7 @@ interface TransactionRow {
   tx_hash?: string | null;
   userop_hash?: string | null;
   recipient?: string;
+  merchant?: string;
   amount?: string;
   status: string;
   source?: string;
@@ -54,7 +55,7 @@ function walletBalance(wallets: Wallet[]): string {
 }
 
 export function Overview() {
-  const { wallets, walletsLoading, walletsError, refresh } = useAppData();
+  const { wallets, walletsLoading, walletsError, refresh, refreshVersion, demoMode } = useAppData();
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState("");
   const [healthLoading, setHealthLoading] = useState(true);
@@ -70,31 +71,34 @@ export function Overview() {
   useEffect(() => {
     let current = true;
     setHealthLoading(true);
+    setHealthError("");
     apiRequest<Health>("/health")
       .then((response) => { if (current) setHealth(response); })
       .catch((error: unknown) => { if (current) setHealthError(error instanceof Error ? error.message : "Service status could not be read."); })
       .finally(() => { if (current) setHealthLoading(false); });
     return () => { current = false; };
-  }, []);
+  }, [refreshVersion]);
 
   useEffect(() => {
     if (walletsLoading) return;
     if (wallets.length === 0) { setTransactions([]); return; }
     let current = true;
+    setTransactionsError("");
     apiRequest<{ transactions?: TransactionRow[] }>("/transactions")
       .then((response) => { if (current) setTransactions((response.transactions ?? []).slice(0, 6)); })
       .catch((error: unknown) => { if (current) setTransactionsError(error instanceof Error ? error.message : "Transaction records could not be loaded."); })
       .finally(() => undefined);
     return () => { current = false; };
-  }, [wallets, walletsLoading]);
+  }, [wallets, walletsLoading, refreshVersion]);
 
   useEffect(() => {
     let current = true;
+    setAgentsError("");
     apiRequest<{ agents: Agent[] }>("/agents")
       .then((response) => { if (current) setAgents(Array.isArray(response.agents) ? response.agents : []); })
       .catch((error: unknown) => { if (current) setAgentsError(error instanceof Error ? error.message : "Agent list could not be loaded."); });
     return () => { current = false; };
-  }, []);
+  }, [refreshVersion]);
 
   useEffect(() => {
     if (walletsLoading) return;
@@ -134,7 +138,7 @@ export function Overview() {
       setPendingLoading(false);
     })();
     return () => { current = false; };
-  }, [wallets, walletsLoading]);
+  }, [wallets, walletsLoading, refreshVersion]);
 
   const pendingTotal = useMemo(() => {
     const values = Object.values(pendingCounts).filter((value) => value >= 0);
@@ -144,12 +148,12 @@ export function Overview() {
   const alerts = useMemo(() => {
     const result: string[] = [];
     if (health?.status && health.status !== "ok") result.push(`The AEGIS service reports ${health.status}.`);
-    if (health?.chain?.configured === false) result.push("Base Sepolia connectivity is not configured.");
+    if (!demoMode && health?.chain?.configured === false) result.push("Base Sepolia connectivity is not configured.");
     if (typeof health?.chain?.submission === "string" && health.chain.submission.startsWith("disabled")) {
       result.push("On-chain submission is currently unavailable.");
     }
     return result;
-  }, [health]);
+  }, [demoMode, health]);
 
   const activeAgents = agents?.filter((agent) => agent.status === "active").length;
   const connectedServices = Object.values(health?.services ?? {}).filter(Boolean).length;
@@ -164,8 +168,8 @@ export function Overview() {
     <div className="page overview-page">
       <PageHeader
         title="Overview"
-        description="Wallets, agents and approvals across your workspace."
-        actions={<><Link to="/tasks" className="button button-primary">Assign a task</Link><button className="button button-secondary" type="button" onClick={refresh}>Refresh</button></>}
+        description={demoMode ? "Browser-only sample workspace. Balances and activity are illustrative; nothing is connected to a chain." : "Wallets, agents and approvals across your workspace."}
+        actions={<>{demoMode && <span className="badge badge-warn">LOCAL SIMULATION</span>}<Link to="/tasks" className="button button-primary">Assign a task</Link><button className="button button-secondary" type="button" onClick={refresh}>Refresh</button></>}
       />
 
       {walletsError && <ErrorBlock error={new Error(walletsError)} retry={refresh} />}
@@ -212,7 +216,7 @@ export function Overview() {
 
       <section className="stat-grid" aria-label="Workspace summary">
         <article className="stat-card">
-          <span className="stat-label">Wallet balance</span>
+          <span className="stat-label">{demoMode ? "Sample wallet balance" : "Wallet balance"}</span>
           <strong className={`stat-value${!walletsLoading && walletBalance(wallets) === "—" ? " stat-value-empty" : " stat-value-balance"}`}>{walletsLoading ? "…" : walletBalance(wallets)}</strong>
         </article>
         <article className="stat-card">
@@ -235,8 +239,8 @@ export function Overview() {
           {healthLoading ? <Loading label="Checking service" /> : healthError ? <ErrorBlock error={new Error(healthError)} /> : (
             <div className="service-summary">
               <div className="service-line"><span>Environment</span><strong>{health?.environment ?? "Not reported"}</strong></div>
-              <div className="service-line"><span>Base Sepolia</span><strong>{health?.chain?.configured ? "Connected" : health?.chain?.configured === false ? "Not configured" : "Status unavailable"}</strong></div>
-              <div className="service-line"><span>Services ready</span><strong>{serviceCount > 0 ? `${connectedServices} of ${serviceCount}` : "Not reported"}</strong></div>
+              <div className="service-line"><span>{demoMode ? "Network" : "Base Sepolia"}</span><strong>{demoMode ? "Not connected · simulated" : health?.chain?.configured ? "Connected" : health?.chain?.configured === false ? "Not configured" : "Status unavailable"}</strong></div>
+              <div className="service-line"><span>{demoMode ? "Data source" : "Services ready"}</span><strong>{demoMode ? "This browser" : serviceCount > 0 ? `${connectedServices} of ${serviceCount}` : "Not reported"}</strong></div>
               <div className="service-line"><span>Last checked</span><strong>{health?.timestamp ? timeAgo(Date.parse(health.timestamp) / 1000) : "—"}</strong></div>
             </div>
           )}
@@ -268,12 +272,12 @@ export function Overview() {
         <Panel className="overview-transactions">
           <div className="panel-top"><h2>Recent transactions</h2><Link to="/transactions" className="text-button">View all</Link></div>
           {transactions === null ? <Loading label="Loading transactions" /> : transactions.length === 0 ? (
-            <Empty title="No transactions recorded">Confirmed and pending records appear when returned by the API.</Empty>
+            <Empty title="No transactions recorded">{demoMode ? "Sample payment requests and decisions appear here." : "Confirmed and pending records appear when returned by the API."}</Empty>
           ) : (
             <ul className="transaction-preview-list">
               {transactions.slice(0, 4).map((transaction) => (
                 <li key={transaction.id}>
-                  <div><strong>{transaction.amount ? `${formatAtomic(transaction.amount)} USDC` : "Payment"}</strong><small>To {shortAddress(transaction.recipient)} · {transaction.created_at ? timeAgo(transaction.created_at) : "Time unavailable"}</small></div>
+                  <div><strong>{transaction.amount ? `${formatAtomic(transaction.amount)} USDC` : "Payment"}</strong><small>{transaction.merchant ? `${transaction.merchant} · sample request` : `To ${shortAddress(transaction.recipient)}`} · {transaction.created_at ? timeAgo(transaction.created_at) : "Time unavailable"}</small></div>
                   <StatusBadge status={transaction.status} />
                 </li>
               ))}

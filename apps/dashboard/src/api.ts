@@ -1,5 +1,7 @@
 export type JsonRecord = Record<string, unknown>;
 
+import { handleDemoRequest, isDemoMode } from "./demo";
+
 const configuredBase = import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/+$/, "");
 const apiBase = configuredBase
   ? `${configuredBase.endsWith("/api") ? configuredBase : `${configuredBase}/api`}`
@@ -30,6 +32,21 @@ export function rememberCsrfToken(token: string): void {
 }
 
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  if (isDemoMode()) {
+    const result = handleDemoRequest(path, options);
+    if (!result.handled) {
+      throw new ApiError("This action is disabled in local demo mode. No API or blockchain request was made.", 501);
+    }
+    if (result.status && result.status >= 400) {
+      const payload = result.value;
+      const error = payload && typeof payload === "object" && typeof (payload as JsonRecord).error === "string"
+        ? String((payload as JsonRecord).error)
+        : `Demo request failed with HTTP ${result.status}`;
+      throw new ApiError(error, result.status, payload);
+    }
+    return result.value as T;
+  }
+
   const headers = new Headers(options.headers);
   if (options.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   if (options.method && !["GET", "HEAD"].includes(options.method.toUpperCase())) {

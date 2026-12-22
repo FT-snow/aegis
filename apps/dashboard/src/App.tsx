@@ -45,6 +45,7 @@ function Application() {
   const { path, navigate } = useRouter();
 
   useEffect(() => {
+    if (path === "/demo") navigate("/overview", { replace: true });
     if (authStatus === "unauthenticated" && path !== "/" && path !== "/login") {
       navigate("/login", { replace: true });
     }
@@ -53,6 +54,7 @@ function Application() {
     }
   }, [authStatus, path, navigate]);
 
+  if (path === "/") return <Landing />;
   if (authStatus === "loading") return <SessionLoading />;
   if (authError && authStatus === "unauthenticated" && path !== "/") {
     return (
@@ -68,12 +70,11 @@ function Application() {
       </main>
     );
   }
-  if (path === "/") return <Landing />;
   if (authStatus === "unauthenticated") return <Login />;
   if (path === "/login") return <SessionLoading />;
 
   let page: ReactNode;
-  if (path === "/overview") page = <Overview />;
+  if (path === "/overview" || path === "/demo") page = <Overview />;
   else if (path === "/wallets") page = <Wallets />;
   else if (path.startsWith("/wallets/")) page = <WalletDetail walletId={decodeURIComponent(path.slice("/wallets/".length))} />;
   else if (path === "/agents") page = <Agents />;

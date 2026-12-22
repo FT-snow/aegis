@@ -1,6 +1,7 @@
 import {
   AegisAccountAbi,
   ERC20TransferAbi,
+  EntryPoint07Abi,
   assessRisk,
   buildDemoCase,
   createPassport,
@@ -17,11 +18,14 @@ import {
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { createPublicClient, decodeFunctionData, defineChain, encodeFunctionData, getAddress, http, keccak256, parseEventLogs, verifyMessage, type Address, type Hex } from "viem";
+import type { UserOperation } from "viem/account-abstraction";
 import { baseSepolia } from "viem/chains";
 import { proposeAgentAction } from "./agent.js";
+import { buildOwnerApprovalCall } from "./approvals.js";
 import type { AgentObservation, Env } from "./env.js";
 import { PassportLedger, RateLimiter, SimulationRunStore, WalletRoom } from "./durable-objects.js";
 import { AuthError, clearSessionCookies, getDatabase, hashAgentCredential, hashOpaqueToken, loginUser, logoutSession, registerUser, requireAgent, requireSession } from "./auth.js";
+import { matchesUserOperationHash, userOperationHash, verifyBundlerUserOperationReceipt, verifyOwnerUserOperation as verifyRawOwnerUserOperation } from "./userop.js";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -117,6 +121,15 @@ const OwnerUserOperationSchema = z.object({
   userOperation: UserOperationV07Schema,
 }).strict();
 
+const OwnerCallPrepareSchema = z.object({
+  call: z.object({
+    to: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
+    value: z.string().regex(/^(0|[1-9][0-9]{0,77})$/),
+    data: HexDataSchema,
+  }).strict(),
+  transactionId: z.string().uuid().optional(),
+}).strict();
+
 const AgentUserOperationSchema = z.object({
   intentId: z.string().min(1).max(128),
   userOperation: UserOperationV07Schema,
@@ -145,9 +158,71 @@ const AgentIntentSchema = z.object({
   intentId: z.string().min(1).max(128),
   recipient: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
   amount: z.string().regex(/^(0|[1-9][0-9]{0,77})$/),
+  taskId: z.string().uuid().optional(),
   reason: z.string().max(1_024).optional(),
   untrustedPageText: z.string().max(4_000).optional(),
 }).strict();
+
+const TASK_TOOLS = ["get_balance", "get_policy", "browse", "pay", "request_approval", "buy_paid_resource"] as const;
+const TaskCreateSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  goal: z.string().trim().min(1).max(4_000),
+  maxBudget: z.string().regex(/^[1-9][0-9]{0,77}$/),
+  allowedTools: z.array(z.enum(TASK_TOOLS)).min(1).max(TASK_TOOLS.length),
+  approvalRequired: z.boolean().default(true),
+  deadline: z.number().int().positive().optional(),
+}).strict();
+
+const TaskAgentEventSchema = z.object({
+  eventType: z.enum([
+    "progress", "tool_started", "tool_completed", "waiting_for_payment",
+    "waiting_for_approval", "resumed", "completed", "failed", "cancelled",
+  ]),
+  message: z.string().trim().min(1).max(2_000),
+  toolName: z.enum(TASK_TOOLS).optional(),
+  result: z.string().max(8_000).optional(),
+  error: z.string().max(4_000).optional(),
+}).strict();
+
+type TaskEventExecutor = Pick<ReturnType<typeof getDatabase>, "execute">;
+
+async function appendTaskEvent(
+  executor: TaskEventExecutor,
+  input: {
+    taskId: string;
+    eventType: string;
+    status?: string;
+    message: string;
+    toolName?: string;
+    userOpHash?: string;
+    transactionHash?: string;
+    createdAt?: number;
+  },
+): Promise<void> {
+  const createdAt = input.createdAt ?? Math.floor(Date.now() / 1_000);
+  await executor.execute({
+    sql: `INSERT INTO task_events
+          (id, task_id, sequence_number, event_type, status, message, tool_name, userop_hash, transaction_hash, created_at)
+          SELECT ?, ?, COALESCE(MAX(sequence_number), 0) + 1, ?, ?, ?, ?, ?, ?, ?
+          FROM task_events WHERE task_id = ?`,
+    args: [crypto.randomUUID(), input.taskId, input.eventType, input.status ?? null, input.message,
+      input.toolName ?? null, input.userOpHash ?? null, input.transactionHash ?? null, createdAt, input.taskId],
+  });
+}
+
+function taskResponse(row: Record<string, unknown>) {
+  const { allowed_tools_json, ...task } = row;
+  let allowedTools: string[] = [];
+  if (typeof allowed_tools_json === "string") {
+    try {
+      const parsed: unknown = JSON.parse(allowed_tools_json);
+      if (Array.isArray(parsed)) allowedTools = parsed.filter((value): value is string => typeof value === "string");
+    } catch {
+      // A corrupt task record is returned with an empty tools list, never expanded permissions.
+    }
+  }
+  return { ...task, allowed_tools: allowedTools };
+}
 
 const ERC20ReadAbi = [
   {
@@ -233,6 +308,12 @@ function configuredAddress(value: string | undefined, label: string): Address {
   return getAddress(value);
 }
 
+function missingChainSubmissionConfig(env: Env): "RPC_NOT_CONFIGURED" | "BUNDLER_NOT_CONFIGURED" | null {
+  if (!env.RPC_URL?.trim()) return "RPC_NOT_CONFIGURED";
+  if (!env.BUNDLER_URL?.trim()) return "BUNDLER_NOT_CONFIGURED";
+  return null;
+}
+
 function tokenAddressFor(env: Env, chainId: number): Address {
   if (chainId === 84532) {
     const officialUsdc = getAddress("0x036CbD53842c5426634e7929541eC2318f3dCF7c");
@@ -246,14 +327,19 @@ function tokenAddressFor(env: Env, chainId: number): Address {
 }
 
 function publicClientFor(env: Env, chainId: number) {
-  if (!env.RPC_URL) throw new AuthError(503, "RPC_NOT_CONFIGURED");
+  if (!env.RPC_URL?.trim()) throw new AuthError(503, "RPC_NOT_CONFIGURED");
   if (!getChainIdAllowlist(env).includes(chainId)) throw new AuthError(400, "CHAIN_NOT_ALLOWED");
-  return createPublicClient({ chain: chainForId(chainId), transport: http(env.RPC_URL) });
+  return createPublicClient({ chain: chainForId(chainId), transport: http(env.RPC_URL.trim()) });
 }
 
-async function submitToBundler(env: Env, userOperation: z.infer<typeof UserOperationV07Schema>, entryPoint: Address): Promise<Hex> {
-  if (!env.BUNDLER_URL) throw new AuthError(503, "BUNDLER_NOT_CONFIGURED");
-  const endpoints = [env.BUNDLER_URL, ...(env.BUNDLER_FALLBACK_URL ? [env.BUNDLER_FALLBACK_URL] : [])];
+async function submitToBundler(
+  env: Env,
+  userOperation: z.infer<typeof UserOperationV07Schema>,
+  entryPoint: Address,
+  expectedUserOpHash: Hex,
+): Promise<Hex> {
+  if (!env.BUNDLER_URL?.trim()) throw new AuthError(503, "BUNDLER_NOT_CONFIGURED");
+  const endpoints = [env.BUNDLER_URL.trim(), ...(env.BUNDLER_FALLBACK_URL?.trim() ? [env.BUNDLER_FALLBACK_URL.trim()] : [])];
   let lastError: AuthError | undefined;
   for (const endpoint of endpoints) {
     const controller = new AbortController();
@@ -277,6 +363,9 @@ async function submitToBundler(env: Env, userOperation: z.infer<typeof UserOpera
       error?: { code?: number; message?: string };
     } | null;
     if (response.ok && !payload?.error && typeof payload?.result === "string" && /^0x[0-9a-fA-F]{64}$/.test(payload.result)) {
+      if (!matchesUserOperationHash(payload.result, expectedUserOpHash)) {
+        throw new AuthError(503, "BUNDLER_USEROP_HASH_MISMATCH");
+      }
       return payload.result.toLowerCase() as Hex;
     }
     lastError = new AuthError(422, "BUNDLER_REJECTED_USEROP");
@@ -285,13 +374,58 @@ async function submitToBundler(env: Env, userOperation: z.infer<typeof UserOpera
   throw lastError ?? new AuthError(503, "BUNDLER_UNAVAILABLE");
 }
 
+function userOperationForHash(userOperation: z.infer<typeof UserOperationV07Schema>): UserOperation<"0.7"> {
+  return {
+    sender: getAddress(userOperation.sender),
+    nonce: BigInt(userOperation.nonce),
+    ...(userOperation.factory ? { factory: getAddress(userOperation.factory) } : {}),
+    ...(userOperation.factoryData ? { factoryData: userOperation.factoryData as Hex } : {}),
+    callData: userOperation.callData as Hex,
+    callGasLimit: BigInt(userOperation.callGasLimit),
+    verificationGasLimit: BigInt(userOperation.verificationGasLimit),
+    preVerificationGas: BigInt(userOperation.preVerificationGas),
+    maxFeePerGas: BigInt(userOperation.maxFeePerGas),
+    maxPriorityFeePerGas: BigInt(userOperation.maxPriorityFeePerGas),
+    ...(userOperation.paymaster ? { paymaster: getAddress(userOperation.paymaster) } : {}),
+    ...(userOperation.paymasterVerificationGasLimit ? { paymasterVerificationGasLimit: BigInt(userOperation.paymasterVerificationGasLimit) } : {}),
+    ...(userOperation.paymasterPostOpGasLimit ? { paymasterPostOpGasLimit: BigInt(userOperation.paymasterPostOpGasLimit) } : {}),
+    ...(userOperation.paymasterData ? { paymasterData: userOperation.paymasterData as Hex } : {}),
+    signature: userOperation.signature as Hex,
+  };
+}
+
+function ownerUserOperationHash(input: {
+  chainId: number;
+  entryPoint: Address;
+  userOperation: z.infer<typeof UserOperationV07Schema>;
+}): Hex {
+  return userOperationHash({
+    chainId: input.chainId,
+    userOperation: userOperationForHash(input.userOperation),
+    entryPoint: input.entryPoint,
+  });
+}
+
+async function verifyOwnerUserOperation(input: {
+  ownerAddress: string;
+  chainId: number;
+  entryPoint: Address;
+  userOperation: z.infer<typeof UserOperationV07Schema>;
+}): Promise<boolean> {
+  return verifyRawOwnerUserOperation({
+    ...input,
+    entryPoint: input.entryPoint,
+    userOperation: userOperationForHash(input.userOperation),
+  });
+}
+
 async function bundlerRequest(env: Env, method: string, params: unknown[]): Promise<unknown> {
-  if (!env.BUNDLER_URL) throw new AuthError(503, "BUNDLER_NOT_CONFIGURED");
+  if (!env.BUNDLER_URL?.trim()) throw new AuthError(503, "BUNDLER_NOT_CONFIGURED");
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
   let response: Response;
   try {
-    response = await fetch(env.BUNDLER_URL, {
+      response = await fetch(env.BUNDLER_URL.trim(), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method, params }),
@@ -338,6 +472,11 @@ async function persistUserOperationSubmission(input: {
       await tx.execute({
         sql: `UPDATE gateway_intents SET status = 'submitted', userop_hash = ?, updated_at = ?
               WHERE agent_id = ? AND intent_id = ? AND status IN ('prepared', 'submitted')`,
+        args: [input.userOpHash, now, input.agentId, input.intentId],
+      });
+      await tx.execute({
+        sql: `UPDATE task_payments SET status = 'submitted', userop_hash = ?, updated_at = ?
+              WHERE agent_id = ? AND intent_id = ? AND status = 'prepared'`,
         args: [input.userOpHash, now, input.agentId, input.intentId],
       });
     }
@@ -539,7 +678,7 @@ async function indexConfirmedAccountLogs(input: {
 }
 
 function authErrorResponse(error: unknown, c: Context<{ Bindings: Env }>) {
-  if (error instanceof AuthError) return c.json({ error: error.message }, error.status as 400 | 401 | 403 | 409 | 422 | 429 | 503);
+  if (error instanceof AuthError) return c.json({ error: error.message }, error.status as 400 | 401 | 403 | 409 | 422 | 429 | 502 | 503);
   throw error;
 }
 
@@ -604,10 +743,23 @@ app.get("/api/health", async (c) => {
     .map(Number)
     .filter((id) => Number.isSafeInteger(id) && id > 0);
   const workerReady = Boolean(c.env.PASSPORT_LEDGER && c.env.SIM_RUNS && c.env.RATE_LIMITER && c.env.WALLET_ROOMS);
-  const submissionConfigured = Boolean(c.env.RPC_URL && c.env.BUNDLER_URL && c.env.AEGIS_FACTORY_ADDRESS);
-  const chain: { configured: boolean; submission: string; chainHead: number | null; indexerLag: number | null; lastBundlerSuccess: number | null } = {
+  const missingConfiguration = [
+    !c.env.RPC_URL?.trim() ? "RPC_URL" : null,
+    !c.env.BUNDLER_URL?.trim() ? "BUNDLER_URL" : null,
+    !c.env.AEGIS_FACTORY_ADDRESS?.trim() ? "AEGIS_FACTORY_ADDRESS" : null,
+  ].filter((value): value is string => value !== null);
+  const submissionConfigured = missingConfiguration.length === 0;
+  const chain: {
+    configured: boolean;
+    submission: string;
+    missingConfiguration: string[];
+    chainHead: number | null;
+    indexerLag: number | null;
+    lastBundlerSuccess: number | null;
+  } = {
     configured: submissionConfigured,
     submission: submissionConfigured ? "configured-not-live-verified" : "disabled-until-rpc-bundler-and-factory-are-configured",
+    missingConfiguration,
     chainHead: null,
     indexerLag: null,
     lastBundlerSuccess: null,
@@ -912,6 +1064,118 @@ app.post("/api/wallets/:id/transfers/prepare", async (c) => {
   }
 });
 
+app.post("/api/wallets/:id/userops/prepare", async (c) => {
+  const walletId = c.req.param("id");
+  if (!z.string().uuid().safeParse(walletId).success) return c.json({ error: "WALLET_ID_INVALID" }, 400);
+  const body = OwnerCallPrepareSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ error: "INVALID_OWNER_CALL", issues: body.error.issues }, 400);
+  try {
+    const session = await requireSession(c.env, c.req.raw, true);
+    const missingConfig = missingChainSubmissionConfig(c.env);
+    if (missingConfig) return c.json({ error: missingConfig }, 503);
+    const db = getDatabase(c.env);
+    let wallet: {
+      id: string; chain_id: number; address: string; owner_address: string;
+      factory_address: string | null; salt: string | null;
+    } | undefined;
+    try {
+      const result = await db.execute({
+        sql: `SELECT w.id, w.chain_id, w.address, w.owner_address, d.factory_address, d.salt
+              FROM wallets w LEFT JOIN wallet_deployments d ON d.wallet_id = w.id
+              WHERE w.id = ? AND w.user_id = ? LIMIT 1`,
+        args: [walletId, session.user.id],
+      });
+      wallet = result.rows[0] as unknown as typeof wallet;
+      if (body.data.transactionId) {
+        const transactionResult = await db.execute({
+          sql: "SELECT status, token, recipient, amount FROM transactions WHERE id = ? AND wallet_id = ? LIMIT 1",
+          args: [body.data.transactionId, walletId],
+        });
+        const prepared = transactionResult.rows[0] as unknown as {
+          status: string; token: string; recipient: string; amount: string;
+        } | undefined;
+        if (!prepared) return c.json({ error: "TRANSACTION_NOT_FOUND" }, 404);
+        if (prepared.status !== "prepared") return c.json({ error: "TRANSACTION_NOT_PREPARED" }, 409);
+        let matches = false;
+        try {
+          const transfer = decodeFunctionData({ abi: ERC20TransferAbi, data: body.data.call.data as Hex });
+          matches = getAddress(body.data.call.to) === getAddress(prepared.token) && BigInt(body.data.call.value) === 0n &&
+            transfer.functionName === "transfer" && getAddress(transfer.args[0]) === getAddress(prepared.recipient) &&
+            transfer.args[1].toString() === prepared.amount;
+        } catch {
+          matches = false;
+        }
+        if (!matches) return c.json({ error: "OWNER_CALL_DOES_NOT_MATCH_PREPARED_TRANSFER" }, 403);
+      }
+    } finally {
+      db.close();
+    }
+    if (!wallet) return c.json({ error: "WALLET_NOT_FOUND" }, 404);
+    if (!getChainIdAllowlist(c.env).includes(wallet.chain_id)) return c.json({ error: "CHAIN_NOT_ALLOWED" }, 400);
+    const entryPoint = getAddress(c.env.ENTRY_POINT_ADDRESS ?? entryPoint07Address);
+    const client = publicClientFor(c.env, wallet.chain_id);
+    if (await client.getChainId() !== wallet.chain_id) return c.json({ error: "RPC_CHAIN_ID_MISMATCH" }, 503);
+    const sender = getAddress(wallet.address);
+    const [accountCode, nonce, gasPrice] = await Promise.all([
+      client.getCode({ address: sender }),
+      client.readContract({ address: entryPoint, abi: EntryPoint07Abi, functionName: "getNonce", args: [sender, 0n] }),
+      client.getGasPrice(),
+    ]);
+    const deployed = Boolean(accountCode && accountCode !== "0x");
+    let factory: Address | undefined;
+    let factoryData: Hex | undefined;
+    if (deployed) {
+      const [onchainOwner, onchainEntryPoint] = await Promise.all([
+        client.readContract({ address: sender, abi: AegisAccountAbi, functionName: "owner" }),
+        client.readContract({ address: sender, abi: AegisAccountAbi, functionName: "entryPoint" }),
+      ]);
+      if (getAddress(onchainOwner) !== getAddress(wallet.owner_address)) return c.json({ error: "ONCHAIN_OWNER_MISMATCH" }, 403);
+      if (getAddress(onchainEntryPoint) !== entryPoint) return c.json({ error: "ENTRYPOINT_VERSION_MISMATCH" }, 400);
+    } else {
+      if (!wallet.factory_address || wallet.salt === null) return c.json({ error: "COUNTERFACTUAL_FACTORY_DATA_REQUIRED" }, 409);
+      factory = getAddress(wallet.factory_address);
+      const configuredFactory = configuredAddress(c.env.AEGIS_FACTORY_ADDRESS, "AEGIS_FACTORY_ADDRESS");
+      if (configuredFactory !== factory) return c.json({ error: "FACTORY_CONFIG_MISMATCH" }, 503);
+      const factoryCode = await client.getCode({ address: factory });
+      if (!factoryCode || factoryCode === "0x") return c.json({ error: "AEGIS_FACTORY_NOT_DEPLOYED" }, 503);
+      factoryData = encodeFunctionData({
+        abi: AegisAccountAbi,
+        functionName: "createAccount",
+        args: [getAddress(wallet.owner_address), BigInt(wallet.salt)],
+      });
+    }
+    const userOperation = {
+      sender,
+      nonce: `0x${nonce.toString(16)}`,
+      ...(factory ? { factory } : {}),
+      ...(factoryData ? { factoryData } : {}),
+      callData: encodeFunctionData({
+        abi: AegisAccountAbi,
+        functionName: "execute",
+        args: [getAddress(body.data.call.to), BigInt(body.data.call.value), body.data.call.data as Hex],
+      }),
+      callGasLimit: "0x0",
+      verificationGasLimit: "0x0",
+      preVerificationGas: "0x0",
+      maxFeePerGas: `0x${(gasPrice * 2n).toString(16)}`,
+      maxPriorityFeePerGas: `0x${gasPrice.toString(16)}`,
+      signature: "0x",
+    };
+    return c.json({
+      walletId,
+      ownerAddress: getAddress(wallet.owner_address),
+      chainId: wallet.chain_id,
+      entryPoint,
+      transactionId: body.data.transactionId ?? null,
+      deployment: deployed ? "deployed" : "counterfactual",
+      userOperation,
+      signing: "Raw ERC-4337 UserOperation hash; the owner signs in the connected browser wallet. No private key is sent to the API.",
+    });
+  } catch (error) {
+    return authErrorResponse(error, c);
+  }
+});
+
 app.post("/api/wallets/challenge", async (c) => {
   const body = WalletChallengeSchema.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: "INVALID_WALLET_CHALLENGE" }, 400);
@@ -1114,6 +1378,392 @@ app.get("/api/agents/:id", async (c) => {
   }
 });
 
+app.get("/api/agents/:id/tasks", async (c) => {
+  const agentId = c.req.param("id");
+  if (!z.string().uuid().safeParse(agentId).success) return c.json({ error: "AGENT_ID_INVALID" }, 400);
+  try {
+    const session = await requireSession(c.env, c.req.raw, false);
+    const db = getDatabase(c.env);
+    try {
+      const owner = await db.execute({
+        sql: "SELECT a.id FROM agents a JOIN wallets w ON w.id = a.wallet_id WHERE a.id = ? AND w.user_id = ? LIMIT 1",
+        args: [agentId, session.user.id],
+      });
+      if (owner.rows.length === 0) return c.json({ error: "AGENT_NOT_FOUND" }, 404);
+      const result = await db.execute({
+        sql: `SELECT id, agent_id, wallet_id, title, goal, status, max_budget, budget_spent, deadline,
+                     allowed_tools_json, approval_required, cancellation_requested_at, result_json, error_json,
+                     created_at, updated_at
+              FROM tasks WHERE agent_id = ? ORDER BY created_at DESC LIMIT 100`,
+        args: [agentId],
+      });
+      return c.json({ tasks: result.rows.map((row) => taskResponse(row as unknown as Record<string, unknown>)) });
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return authErrorResponse(error, c);
+  }
+});
+
+app.post("/api/agents/:id/tasks", async (c) => {
+  const agentId = c.req.param("id");
+  if (!z.string().uuid().safeParse(agentId).success) return c.json({ error: "AGENT_ID_INVALID" }, 400);
+  const body = TaskCreateSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success || BigInt(body.data?.maxBudget ?? "0") === 0n) return c.json({ error: "INVALID_TASK_INPUT", ...(body.success ? {} : { issues: body.error.issues }) }, 400);
+  const now = Math.floor(Date.now() / 1_000);
+  if (body.data.deadline !== undefined && (body.data.deadline <= now || body.data.deadline > now + 365 * 24 * 60 * 60)) {
+    return c.json({ error: "TASK_DEADLINE_INVALID" }, 400);
+  }
+  try {
+    const session = await requireSession(c.env, c.req.raw, true);
+    const db = getDatabase(c.env);
+    try {
+      const owner = await db.execute({
+        sql: `SELECT a.id, a.wallet_id, a.status AS agent_status
+              FROM agents a JOIN wallets w ON w.id = a.wallet_id
+              WHERE a.id = ? AND w.user_id = ? LIMIT 1`,
+        args: [agentId, session.user.id],
+      });
+      const agent = owner.rows[0] as unknown as { id: string; wallet_id: string; agent_status: string } | undefined;
+      if (!agent) return c.json({ error: "AGENT_NOT_FOUND" }, 404);
+      if (agent.agent_status !== "active") return c.json({ error: "AGENT_NOT_ACTIVE" }, 409);
+
+      const id = crypto.randomUUID();
+      const tx = await db.transaction("write");
+      try {
+        await tx.execute({
+          sql: `INSERT INTO tasks
+                (id, agent_id, wallet_id, created_by, title, goal, status, max_budget, budget_spent, deadline,
+                 allowed_tools_json, approval_required, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, '0', ?, ?, ?, ?, ?)`,
+          args: [id, agent.id, agent.wallet_id, session.user.id, body.data.title, body.data.goal,
+            body.data.maxBudget, body.data.deadline ?? null, JSON.stringify([...new Set(body.data.allowedTools)]),
+            body.data.approvalRequired ? 1 : 0, now, now],
+        });
+        await appendTaskEvent(tx, {
+          taskId: id,
+          eventType: "task_queued",
+          status: "queued",
+          message: "Task record accepted and queued for an authenticated agent runner.",
+          createdAt: now,
+        });
+        await tx.commit();
+      } catch (error) {
+        await tx.rollback().catch(() => undefined);
+        throw error;
+      }
+      return c.json({
+        task: {
+          id, agent_id: agent.id, wallet_id: agent.wallet_id, title: body.data.title, goal: body.data.goal,
+          status: "queued", max_budget: body.data.maxBudget, budget_spent: "0", deadline: body.data.deadline ?? null,
+          allowed_tools: [...new Set(body.data.allowedTools)], approval_required: body.data.approvalRequired ? 1 : 0,
+          cancellation_requested_at: null, result_json: null, error_json: null, created_at: now, updated_at: now,
+        },
+        execution: "queued; no work is reported as started until an authenticated agent claims it",
+      }, 201);
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return authErrorResponse(error, c);
+  }
+});
+
+app.get("/api/tasks/:id/events", async (c) => {
+  const taskId = c.req.param("id");
+  if (!z.string().uuid().safeParse(taskId).success) return c.json({ error: "TASK_ID_INVALID" }, 400);
+  try {
+    const session = await requireSession(c.env, c.req.raw, false);
+    const db = getDatabase(c.env);
+    try {
+      const owned = await db.execute({
+        sql: `SELECT t.id FROM tasks t JOIN wallets w ON w.id = t.wallet_id
+              WHERE t.id = ? AND w.user_id = ? LIMIT 1`,
+        args: [taskId, session.user.id],
+      });
+      if (owned.rows.length === 0) return c.json({ error: "TASK_NOT_FOUND" }, 404);
+      const result = await db.execute({
+        sql: `SELECT id, task_id, sequence_number, event_type, status, message, tool_name,
+                     userop_hash, transaction_hash, metadata_json, created_at
+              FROM task_events WHERE task_id = ? ORDER BY sequence_number ASC LIMIT 500`,
+        args: [taskId],
+      });
+      return c.json({ events: result.rows });
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return authErrorResponse(error, c);
+  }
+});
+
+app.post("/api/tasks/:id/cancel", async (c) => {
+  const taskId = c.req.param("id");
+  if (!z.string().uuid().safeParse(taskId).success) return c.json({ error: "TASK_ID_INVALID" }, 400);
+  try {
+    const session = await requireSession(c.env, c.req.raw, true);
+    const db = getDatabase(c.env);
+    try {
+      const tx = await db.transaction("write");
+      try {
+        const result = await tx.execute({
+          sql: `SELECT t.status, t.cancellation_requested_at
+                FROM tasks t JOIN wallets w ON w.id = t.wallet_id
+                WHERE t.id = ? AND w.user_id = ? LIMIT 1`,
+          args: [taskId, session.user.id],
+        });
+        const task = result.rows[0] as unknown as { status: string; cancellation_requested_at: number | null } | undefined;
+        if (!task) {
+          await tx.rollback();
+          return c.json({ error: "TASK_NOT_FOUND" }, 404);
+        }
+        if (["completed", "failed", "cancelled"].includes(task.status)) {
+          await tx.rollback();
+          return c.json({ error: "TASK_NOT_CANCELLABLE", status: task.status }, 409);
+        }
+        const now = Math.floor(Date.now() / 1_000);
+        let status = task.status;
+        if (["queued", "planning"].includes(task.status)) {
+          status = "cancelled";
+          await tx.execute({
+            sql: "UPDATE tasks SET status = 'cancelled', cancellation_requested_at = ?, updated_at = ? WHERE id = ?",
+            args: [now, now, taskId],
+          });
+          await appendTaskEvent(tx, {
+            taskId, eventType: "task_cancelled", status, message: "Task cancelled before an agent claimed it.", createdAt: now,
+          });
+        } else if (task.cancellation_requested_at === null) {
+          await tx.execute({
+            sql: "UPDATE tasks SET cancellation_requested_at = ?, updated_at = ? WHERE id = ? AND cancellation_requested_at IS NULL",
+            args: [now, now, taskId],
+          });
+          await tx.execute({
+            sql: "UPDATE task_payments SET status = 'failed', updated_at = ? WHERE task_id = ? AND status = 'prepared'",
+            args: [now, taskId],
+          });
+          await tx.execute({
+            sql: `UPDATE transactions SET status = 'failed'
+                  WHERE id IN (SELECT gi.transaction_id FROM gateway_intents gi JOIN task_payments tp
+                               ON tp.agent_id = gi.agent_id AND tp.intent_id = gi.intent_id
+                               WHERE tp.task_id = ? AND gi.transaction_id IS NOT NULL)
+                    AND status = 'prepared'`,
+            args: [taskId],
+          });
+          await appendTaskEvent(tx, {
+            taskId, eventType: "cancellation_requested", status, message: "Owner requested cancellation; the agent must stop safely and acknowledge it.", createdAt: now,
+          });
+        }
+        await tx.commit();
+        return c.json({ taskId, status, cancellationRequested: true, immediate: status === "cancelled" });
+      } catch (error) {
+        await tx.rollback().catch(() => undefined);
+        throw error;
+      }
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return authErrorResponse(error, c);
+  }
+});
+
+app.post("/api/agent/tasks/claim", async (c) => {
+  try {
+    const agent = await requireAgent(c.env, c.req.raw);
+    if (!await consumeRateLimit(c.env, `agent-task-claim:${agent.id}`, rateLimitFor(c.env, 60), 60)) {
+      return c.json({ error: "RATE_LIMITED" }, 429);
+    }
+    const db = getDatabase(c.env);
+    try {
+      const tx = await db.transaction("write");
+      try {
+        const now = Math.floor(Date.now() / 1_000);
+        const expired = await tx.execute({
+          sql: `SELECT id FROM tasks WHERE agent_id = ? AND status = 'queued' AND deadline IS NOT NULL AND deadline <= ?`,
+          args: [agent.id, now],
+        });
+        for (const row of expired.rows as unknown as Array<{ id: string }>) {
+          await tx.execute({
+            sql: "UPDATE tasks SET status = 'failed', error_json = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
+            args: [JSON.stringify({ code: "TASK_DEADLINE_EXPIRED" }), now, row.id],
+          });
+          await appendTaskEvent(tx, {
+            taskId: row.id, eventType: "task_failed", status: "failed",
+            message: "Task deadline expired before an agent claimed it.", createdAt: now,
+          });
+        }
+        const candidate = await tx.execute({
+          sql: `SELECT id FROM tasks WHERE agent_id = ? AND status = 'queued'
+                AND (deadline IS NULL OR deadline > ?) ORDER BY created_at ASC LIMIT 1`,
+          args: [agent.id, now],
+        });
+        const taskId = (candidate.rows[0] as unknown as { id: string } | undefined)?.id;
+        if (!taskId) {
+          await tx.commit();
+          return c.json({ task: null });
+        }
+        const claim = await tx.execute({
+          sql: "UPDATE tasks SET status = 'running', updated_at = ? WHERE id = ? AND agent_id = ? AND status = 'queued'",
+          args: [now, taskId, agent.id],
+        });
+        if (claim.rowsAffected !== 1) {
+          await tx.commit();
+          return c.json({ task: null });
+        }
+        await appendTaskEvent(tx, {
+          taskId, eventType: "agent_claimed", status: "running",
+          message: "An authenticated agent claimed this task.", createdAt: now,
+        });
+        const row = await tx.execute({
+          sql: `SELECT id, agent_id, wallet_id, title, goal, status, max_budget, budget_spent, deadline,
+                       allowed_tools_json, approval_required, cancellation_requested_at, result_json, error_json,
+                       created_at, updated_at
+                FROM tasks WHERE id = ? LIMIT 1`,
+          args: [taskId],
+        });
+        await tx.commit();
+        return c.json({ task: taskResponse(row.rows[0] as unknown as Record<string, unknown>) });
+      } catch (error) {
+        await tx.rollback().catch(() => undefined);
+        throw error;
+      }
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return authErrorResponse(error, c);
+  }
+});
+
+app.get("/api/agent/tasks/:id", async (c) => {
+  const taskId = c.req.param("id");
+  if (!z.string().uuid().safeParse(taskId).success) return c.json({ error: "TASK_ID_INVALID" }, 400);
+  try {
+    const agent = await requireAgent(c.env, c.req.raw);
+    const db = getDatabase(c.env);
+    try {
+      const result = await db.execute({
+        sql: `SELECT id, agent_id, wallet_id, title, goal, status, max_budget, budget_spent, deadline,
+                     allowed_tools_json, approval_required, cancellation_requested_at, result_json, error_json,
+                     created_at, updated_at
+              FROM tasks WHERE id = ? AND agent_id = ? LIMIT 1`,
+        args: [taskId, agent.id],
+      });
+      if (result.rows.length === 0) return c.json({ error: "TASK_NOT_FOUND" }, 404);
+      return c.json({ task: taskResponse(result.rows[0] as unknown as Record<string, unknown>) });
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return authErrorResponse(error, c);
+  }
+});
+
+app.post("/api/agent/tasks/:id/events", async (c) => {
+  const taskId = c.req.param("id");
+  if (!z.string().uuid().safeParse(taskId).success) return c.json({ error: "TASK_ID_INVALID" }, 400);
+  const body = TaskAgentEventSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ error: "INVALID_TASK_EVENT", issues: body.error.issues }, 400);
+  try {
+    const agent = await requireAgent(c.env, c.req.raw);
+    const db = getDatabase(c.env);
+    try {
+      const tx = await db.transaction("write");
+      try {
+        const result = await tx.execute({
+          sql: `SELECT id, status, allowed_tools_json, cancellation_requested_at
+                FROM tasks WHERE id = ? AND agent_id = ? LIMIT 1`,
+          args: [taskId, agent.id],
+        });
+        const task = result.rows[0] as unknown as {
+          id: string; status: string; allowed_tools_json: string; cancellation_requested_at: number | null;
+        } | undefined;
+        if (!task) {
+          await tx.rollback();
+          return c.json({ error: "TASK_NOT_FOUND" }, 404);
+        }
+        if (["completed", "failed", "cancelled"].includes(task.status)) {
+          await tx.rollback();
+          return c.json({ error: "TASK_TERMINAL", status: task.status }, 409);
+        }
+        let allowedTools: unknown;
+        try { allowedTools = JSON.parse(task.allowed_tools_json); } catch { allowedTools = []; }
+        if (body.data.toolName && (!Array.isArray(allowedTools) || !allowedTools.includes(body.data.toolName))) {
+          await tx.rollback();
+          return c.json({ error: "TASK_TOOL_NOT_ALLOWED" }, 403);
+        }
+        if (task.cancellation_requested_at !== null && !["cancelled", "failed", "progress"].includes(body.data.eventType)) {
+          await tx.rollback();
+          return c.json({ error: "TASK_CANCELLATION_REQUESTED" }, 409);
+        }
+        const terminal = ["completed", "failed", "cancelled"].includes(body.data.eventType);
+        if (terminal) {
+          const pending = await tx.execute({
+            sql: "SELECT 1 FROM task_payments WHERE task_id = ? AND status IN ('submitted', 'included') LIMIT 1",
+            args: [taskId],
+          });
+          if (pending.rows.length > 0) {
+            await tx.rollback();
+            return c.json({ error: "TASK_HAS_PENDING_PAYMENT" }, 409);
+          }
+          await tx.execute({
+            sql: "UPDATE task_payments SET status = 'failed', updated_at = ? WHERE task_id = ? AND status = 'prepared'",
+            args: [Math.floor(Date.now() / 1_000), taskId],
+          });
+          await tx.execute({
+            sql: `UPDATE transactions SET status = 'failed'
+                  WHERE id IN (SELECT gi.transaction_id FROM gateway_intents gi JOIN task_payments tp
+                               ON tp.agent_id = gi.agent_id AND tp.intent_id = gi.intent_id
+                               WHERE tp.task_id = ? AND gi.transaction_id IS NOT NULL)
+                    AND status = 'prepared'`,
+            args: [taskId],
+          });
+        }
+        const nextStatus = body.data.eventType === "waiting_for_payment" ? "waiting_for_payment"
+          : body.data.eventType === "waiting_for_approval" ? "waiting_for_approval"
+            : body.data.eventType === "resumed" ? "running"
+              : body.data.eventType === "completed" ? "completed"
+                : body.data.eventType === "failed" ? "failed"
+                  : body.data.eventType === "cancelled" ? "cancelled"
+                    : task.status;
+        const now = Math.floor(Date.now() / 1_000);
+        if (nextStatus !== task.status || body.data.result !== undefined || body.data.error !== undefined) {
+          await tx.execute({
+            sql: `UPDATE tasks SET status = ?, result_json = COALESCE(?, result_json),
+                  error_json = COALESCE(?, error_json), updated_at = ? WHERE id = ? AND agent_id = ?`,
+            args: [nextStatus,
+              body.data.result === undefined ? null : JSON.stringify(body.data.result),
+              body.data.error === undefined ? null : JSON.stringify({ message: body.data.error }),
+              now, taskId, agent.id],
+          });
+        } else {
+          await tx.execute({ sql: "UPDATE tasks SET updated_at = ? WHERE id = ?", args: [now, taskId] });
+        }
+        await appendTaskEvent(tx, {
+          taskId,
+          eventType: body.data.eventType === "completed" ? "agent_reported_completion"
+            : body.data.eventType === "failed" ? "agent_reported_failure"
+              : body.data.eventType === "cancelled" ? "agent_acknowledged_cancellation" : body.data.eventType,
+          status: nextStatus,
+          message: body.data.message,
+          ...(body.data.toolName ? { toolName: body.data.toolName } : {}),
+          createdAt: now,
+        });
+        await tx.commit();
+        return c.json({ taskId, status: nextStatus, report: "agent-reported; payment confirmation is recorded only from a verified chain receipt" });
+      } catch (error) {
+        await tx.rollback().catch(() => undefined);
+        throw error;
+      }
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return authErrorResponse(error, c);
+  }
+});
+
 app.post("/api/agents", async (c) => {
   const body = AgentCreateSchema.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: "INVALID_AGENT_INPUT", issues: body.error.issues }, 400);
@@ -1218,6 +1868,63 @@ app.post("/api/agents/:id/revoke", async (c) => {
   }
 });
 
+app.post("/api/gateway/userop/estimate", async (c) => {
+  const body = OwnerUserOperationSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ error: "INVALID_USER_OPERATION", issues: body.error.issues }, 400);
+  try {
+    const session = await requireSession(c.env, c.req.raw, true);
+    const missingConfig = missingChainSubmissionConfig(c.env);
+    if (missingConfig) return c.json({ error: missingConfig }, 503);
+    if (!await consumeRateLimit(c.env, `owner-userop-estimate:${session.user.id}`, rateLimitFor(c.env, 60), 60)) {
+      return c.json({ error: "RATE_LIMITED" }, 429);
+    }
+    const expectedEntryPoint = getAddress(c.env.ENTRY_POINT_ADDRESS ?? entryPoint07Address);
+    const entryPoint = getAddress(body.data.entryPoint);
+    if (entryPoint !== expectedEntryPoint) return c.json({ error: "ENTRYPOINT_NOT_ALLOWED" }, 400);
+    if (!getChainIdAllowlist(c.env).includes(body.data.chainId)) return c.json({ error: "CHAIN_NOT_ALLOWED" }, 400);
+    const userOperation = body.data.userOperation;
+    if (userOperation.signature === "0x") return c.json({ error: "USEROP_MUST_BE_SIGNED_IN_BROWSER" }, 400);
+    if (userOperation.paymaster || userOperation.paymasterData || userOperation.paymasterVerificationGasLimit || userOperation.paymasterPostOpGasLimit) {
+      return c.json({ error: "PAYMASTER_NOT_CONFIGURED" }, 400);
+    }
+    const db = getDatabase(c.env);
+    let wallet: { id: string; chain_id: number; address: string; owner_address: string } | undefined;
+    try {
+      const result = await db.execute({
+        sql: "SELECT id, chain_id, address, owner_address FROM wallets WHERE id = ? AND user_id = ? LIMIT 1",
+        args: [body.data.walletId, session.user.id],
+      });
+      wallet = result.rows[0] as unknown as typeof wallet;
+    } finally {
+      db.close();
+    }
+    if (!wallet || wallet.chain_id !== body.data.chainId) return c.json({ error: "WALLET_NOT_FOUND" }, 404);
+    if (getAddress(userOperation.sender) !== getAddress(wallet.address)) return c.json({ error: "USEROP_SENDER_MISMATCH" }, 403);
+    if (BigInt(userOperation.maxPriorityFeePerGas) > BigInt(userOperation.maxFeePerGas)) return c.json({ error: "PRIORITY_FEE_EXCEEDS_MAX_FEE" }, 400);
+    if (!await verifyOwnerUserOperation({
+      ownerAddress: wallet.owner_address,
+      chainId: body.data.chainId,
+      entryPoint,
+      userOperation,
+    })) return c.json({ error: "OWNER_USEROP_SIGNATURE_INVALID" }, 403);
+
+    const estimateValue = await bundlerRequest(c.env, "eth_estimateUserOperationGas", [userOperation, entryPoint]);
+    const estimate = z.object({
+      callGasLimit: HexQuantitySchema,
+      verificationGasLimit: HexQuantitySchema,
+      preVerificationGas: HexQuantitySchema,
+      paymasterVerificationGasLimit: HexQuantitySchema.optional(),
+      paymasterPostOpGasLimit: HexQuantitySchema.optional(),
+    }).safeParse(estimateValue);
+    if (!estimate.success) return c.json({ error: "BUNDLER_GAS_ESTIMATE_INVALID" }, 502);
+    return c.json({ gas: estimate.data, userOperationHash: ownerUserOperationHash({
+      chainId: body.data.chainId, entryPoint, userOperation,
+    }) });
+  } catch (error) {
+    return authErrorResponse(error, c);
+  }
+});
+
 app.post("/api/gateway/userop", async (c) => {
   const body = OwnerUserOperationSchema.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: "INVALID_USER_OPERATION", issues: body.error.issues }, 400);
@@ -1233,7 +1940,8 @@ app.post("/api/gateway/userop", async (c) => {
     if (entryPoint !== expectedEntryPoint) return c.json({ error: "ENTRYPOINT_NOT_ALLOWED" }, 400);
     if (!getChainIdAllowlist(c.env).includes(chainId)) return c.json({ error: "CHAIN_NOT_ALLOWED" }, 400);
     if (chainId === 31337 && c.env.APP_ENV !== "local") return c.json({ error: "LOCAL_CHAIN_NOT_ALLOWED" }, 400);
-    if (!c.env.RPC_URL || !c.env.BUNDLER_URL) return c.json({ error: "RPC_OR_BUNDLER_NOT_CONFIGURED" }, 503);
+    const missingConfig = missingChainSubmissionConfig(c.env);
+    if (missingConfig) return c.json({ error: missingConfig }, 503);
 
     const db = getDatabase(c.env);
     let wallet: {
@@ -1255,6 +1963,12 @@ app.post("/api/gateway/userop", async (c) => {
     if (!wallet || wallet.chain_id !== chainId) return c.json({ error: "WALLET_NOT_FOUND" }, 404);
     if (getAddress(wallet.address) !== getAddress(userOperation.sender)) return c.json({ error: "USEROP_SENDER_MISMATCH" }, 403);
     if (userOperation.signature === "0x") return c.json({ error: "USEROP_MUST_BE_SIGNED_IN_BROWSER" }, 400);
+    if (!await verifyOwnerUserOperation({
+      ownerAddress: wallet.owner_address,
+      chainId,
+      entryPoint,
+      userOperation,
+    })) return c.json({ error: "OWNER_USEROP_SIGNATURE_INVALID" }, 403);
     if (BigInt(userOperation.maxPriorityFeePerGas) > BigInt(userOperation.maxFeePerGas)) return c.json({ error: "PRIORITY_FEE_EXCEEDS_MAX_FEE" }, 400);
     if (userOperation.paymaster || userOperation.paymasterData || userOperation.paymasterVerificationGasLimit || userOperation.paymasterPostOpGasLimit) {
       return c.json({ error: "PAYMASTER_NOT_CONFIGURED" }, 400);
@@ -1283,9 +1997,10 @@ app.post("/api/gateway/userop", async (c) => {
       }
       const expectedFactory = getAddress(wallet.factory_address);
       if (getAddress(userOperation.factory!) !== expectedFactory) return c.json({ error: "FACTORY_NOT_ALLOWED" }, 403);
-      if (c.env.AEGIS_FACTORY_ADDRESS && getAddress(c.env.AEGIS_FACTORY_ADDRESS) !== expectedFactory) {
-        return c.json({ error: "FACTORY_CONFIG_MISMATCH" }, 503);
-      }
+       const configuredFactory = configuredAddress(c.env.AEGIS_FACTORY_ADDRESS, "AEGIS_FACTORY_ADDRESS");
+       if (configuredFactory !== expectedFactory) {
+         return c.json({ error: "FACTORY_CONFIG_MISMATCH" }, 503);
+       }
       const factoryCode = await rpcClient.getCode({ address: expectedFactory });
       if (!factoryCode || factoryCode === "0x") return c.json({ error: "AEGIS_FACTORY_NOT_DEPLOYED" }, 503);
       const expectedFactoryData = encodeFunctionData({
@@ -1326,7 +2041,8 @@ app.post("/api/gateway/userop", async (c) => {
         transactionDb.close();
       }
     }
-    const userOpHash = await submitToBundler(c.env, userOperation, entryPoint);
+    const expectedUserOpHash = ownerUserOperationHash({ chainId, entryPoint, userOperation });
+    const userOpHash = await submitToBundler(c.env, userOperation, entryPoint, expectedUserOpHash);
     await persistUserOperationSubmission({
       env: c.env,
       wallet,
@@ -1349,13 +2065,16 @@ app.post("/api/gateway/intent/submit", async (c) => {
     const agent = await requireAgent(c.env, c.req.raw);
     if (!await consumeRateLimit(c.env, `agent-userop:${agent.id}`, rateLimitFor(c.env, 20), 60)) return c.json({ error: "RATE_LIMITED" }, 429);
     if (!getChainIdAllowlist(c.env).includes(agent.chainId)) return c.json({ error: "CHAIN_NOT_ALLOWED" }, 400);
-    if (!c.env.RPC_URL || !c.env.BUNDLER_URL) return c.json({ error: "RPC_OR_BUNDLER_NOT_CONFIGURED" }, 503);
+    const missingConfig = missingChainSubmissionConfig(c.env);
+    if (missingConfig) return c.json({ error: missingConfig }, 503);
 
     const db = getDatabase(c.env);
     let intent: {
       decision: string; status: string; call_to: string | null; call_data: string | null;
       passport_hash: string; wallet_id: string; chain_id: number;
     } | undefined;
+    let taskPayment: { task_id: string; status: string } | undefined;
+    let taskCancellationRequested = false;
     try {
       const result = await db.execute({
         sql: `SELECT decision, status, call_to, call_data, passport_hash, wallet_id, chain_id
@@ -1363,12 +2082,27 @@ app.post("/api/gateway/intent/submit", async (c) => {
         args: [agent.id, body.data.intentId],
       });
       intent = result.rows[0] as unknown as typeof intent;
+      const paymentResult = await db.execute({
+        sql: "SELECT task_id, status FROM task_payments WHERE agent_id = ? AND intent_id = ? LIMIT 1",
+        args: [agent.id, body.data.intentId],
+      });
+      taskPayment = paymentResult.rows[0] as unknown as typeof taskPayment;
+      if (taskPayment) {
+        const taskResult = await db.execute({
+          sql: "SELECT cancellation_requested_at FROM tasks WHERE id = ? AND agent_id = ? LIMIT 1",
+          args: [taskPayment.task_id, agent.id],
+        });
+        const task = taskResult.rows[0] as unknown as { cancellation_requested_at: number | null } | undefined;
+        taskCancellationRequested = Boolean(task && task.cancellation_requested_at !== null);
+      }
     } finally {
       db.close();
     }
     if (!intent || intent.wallet_id !== agent.walletId || intent.chain_id !== agent.chainId) return c.json({ error: "GATEWAY_INTENT_NOT_FOUND" }, 404);
     if (intent.status !== "prepared") return c.json({ error: "GATEWAY_INTENT_NOT_PREPARED", status: intent.status }, 409);
     if (intent.decision === "deny" || !intent.call_to || !intent.call_data) return c.json({ error: "GATEWAY_INTENT_NOT_EXECUTABLE" }, 403);
+    if (taskPayment && taskPayment.status !== "prepared") return c.json({ error: "TASK_PAYMENT_NOT_PREPARED", status: taskPayment.status }, 409);
+    if (taskCancellationRequested) return c.json({ error: "TASK_CANCELLATION_REQUESTED" }, 409);
 
     const userOperation = body.data.userOperation;
     const entryPoint = getAddress(c.env.ENTRY_POINT_ADDRESS ?? entryPoint07Address);
@@ -1396,7 +2130,12 @@ app.post("/api/gateway/intent/submit", async (c) => {
     if (!keyConfig[0]) return c.json({ error: "SESSION_KEY_REVOKED" }, 403);
     if ((BigInt(userOperation.nonce) >> 64n) !== BigInt(keyConfig[7])) return c.json({ error: "SESSION_NONCE_KEY_MISMATCH" }, 403);
 
-    const userOpHash = await submitToBundler(c.env, userOperation, entryPoint);
+    const expectedUserOpHash = userOperationHash({
+      chainId: agent.chainId,
+      entryPoint,
+      userOperation: userOperationForHash(userOperation),
+    });
+    const userOpHash = await submitToBundler(c.env, userOperation, entryPoint, expectedUserOpHash);
     await persistUserOperationSubmission({
       env: c.env,
       wallet: { id: agent.walletId, address: agent.accountAddress, chain_id: agent.chainId },
@@ -1417,6 +2156,7 @@ interface TrackedOperation {
   userop_hash: string;
   wallet_id: string;
   chain_id: number;
+  entry_point: string;
   sender: string;
   status: string;
   agent_id: string | null;
@@ -1434,31 +2174,25 @@ async function processUserOperationReceipt(env: Env, operation: TrackedOperation
   const userOpHash = operation.userop_hash;
   const bundlerReceipt = await bundlerRequest(env, "eth_getUserOperationReceipt", [userOpHash]);
   if (!bundlerReceipt || typeof bundlerReceipt !== "object") return { receipt: "pending" };
-  const receiptData = bundlerReceipt as {
-    userOpHash?: unknown;
-    sender?: unknown;
-    success?: unknown;
-    actualGasCost?: unknown;
-    actualGasUsed?: unknown;
-    receipt?: { transactionHash?: unknown; blockNumber?: unknown };
-  };
-  const transactionHash = receiptData.receipt?.transactionHash;
+  const transactionHash = (bundlerReceipt as { receipt?: { transactionHash?: unknown } }).receipt?.transactionHash;
   if (typeof transactionHash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(transactionHash)) {
     throw new AuthError(502, "BUNDLER_RECEIPT_INVALID");
-  }
-  if (typeof receiptData.userOpHash === "string" && receiptData.userOpHash.toLowerCase() !== userOpHash) {
-    throw new AuthError(502, "BUNDLER_RECEIPT_HASH_MISMATCH");
-  }
-  if (typeof receiptData.sender === "string" && getAddress(receiptData.sender) !== getAddress(operation.sender)) {
-    throw new AuthError(502, "BUNDLER_RECEIPT_SENDER_MISMATCH");
   }
 
   const client = publicClientFor(env, operation.chain_id);
   const chainReceipt = await client.getTransactionReceipt({ hash: transactionHash as Hex });
+  const verifiedReceipt = verifyBundlerUserOperationReceipt({
+    bundlerReceipt,
+    chainReceipt,
+    entryPoint: getAddress(operation.entry_point),
+    userOpHash: userOpHash as Hex,
+    sender: getAddress(operation.sender),
+  });
+  if (!verifiedReceipt.valid) throw new AuthError(502, verifiedReceipt.error);
   const currentBlock = await client.getBlockNumber();
   const blockNumber = chainReceipt.blockNumber;
   const confirmations = currentBlock >= blockNumber ? currentBlock - blockNumber + 1n : 0n;
-  const executionSucceeded = receiptData.success === true && chainReceipt.status === "success";
+  const executionSucceeded = verifiedReceipt.success;
   const confirmed = executionSucceeded && confirmations >= 5n;
   const status = !executionSucceeded ? "failed" : confirmed ? "confirmed" : "included";
   const now = Math.floor(Date.now() / 1_000);
@@ -1468,20 +2202,69 @@ async function processUserOperationReceipt(env: Env, operation: TrackedOperation
       sql: `UPDATE user_operations SET status = ?, transaction_hash = ?, block_number = ?, actual_gas_used = ?,
             actual_gas_cost_wei = ?, failure_reason = ?, updated_at = ? WHERE userop_hash = ?`,
       args: [status, transactionHash.toLowerCase(), Number(blockNumber),
-        typeof receiptData.actualGasUsed === "string" ? BigInt(receiptData.actualGasUsed).toString() : null,
-        typeof receiptData.actualGasCost === "string" ? BigInt(receiptData.actualGasCost).toString() : null,
+        verifiedReceipt.actualGasUsed.toString(),
+        verifiedReceipt.actualGasCost.toString(),
         executionSucceeded ? null : "USER_OPERATION_EXECUTION_FAILED", now, userOpHash],
     });
     await updateDb.execute({
       sql: `UPDATE gateway_intents SET status = ?, updated_at = ? WHERE userop_hash = ? AND status IN ('submitted', 'included')`,
       args: [status, now, userOpHash],
     });
-    if (status === "included" || status === "failed") {
+    if (["included", "confirmed", "failed"].includes(status)) {
       await updateDb.execute({
         sql: `UPDATE transactions SET status = ?, tx_hash = ?, block_number = ?
               WHERE userop_hash = ? AND status IN ('submitted', 'included', 'prepared')`,
         args: [status, transactionHash.toLowerCase(), Number(blockNumber), userOpHash],
       });
+    }
+    const taskPayment = await updateDb.execute({
+      sql: `UPDATE task_payments SET status = ?, transaction_hash = ?, updated_at = ?
+            WHERE userop_hash = ? AND status IN ('prepared', 'submitted', 'included')`,
+      args: [status, transactionHash.toLowerCase(), now, userOpHash],
+    });
+    if (taskPayment.rowsAffected > 0 && (status === "confirmed" || status === "failed")) {
+      const payment = await updateDb.execute({
+        sql: `SELECT task_id, amount FROM task_payments WHERE userop_hash = ? LIMIT 1`,
+        args: [userOpHash],
+      });
+      const taskPaymentRow = payment.rows[0] as unknown as { task_id: string; amount: string } | undefined;
+      if (taskPaymentRow) {
+        let nextStatus = status === "confirmed" ? "resuming" : "resuming";
+        if (status === "confirmed") {
+          const taskState = await updateDb.execute({
+            sql: "SELECT status, cancellation_requested_at FROM tasks WHERE id = ? LIMIT 1",
+            args: [taskPaymentRow.task_id],
+          });
+          const task = taskState.rows[0] as unknown as { status: string; cancellation_requested_at: number | null } | undefined;
+          if (task && task.cancellation_requested_at !== null) nextStatus = task.status;
+          const confirmedPayments = await updateDb.execute({
+            sql: "SELECT amount FROM task_payments WHERE task_id = ? AND status = 'confirmed'",
+            args: [taskPaymentRow.task_id],
+          });
+          const spent = (confirmedPayments.rows as unknown as Array<{ amount: string }>)
+            .reduce((total, row) => total + BigInt(row.amount), 0n);
+          await updateDb.execute({
+            sql: "UPDATE tasks SET budget_spent = ?, status = CASE WHEN cancellation_requested_at IS NULL AND status IN ('waiting_for_payment', 'waiting_for_approval') THEN 'resuming' ELSE status END, updated_at = ? WHERE id = ?",
+            args: [spent.toString(), now, taskPaymentRow.task_id],
+          });
+        } else {
+          await updateDb.execute({
+            sql: "UPDATE tasks SET status = CASE WHEN cancellation_requested_at IS NULL AND status = 'waiting_for_payment' THEN 'resuming' ELSE status END, updated_at = ? WHERE id = ?",
+            args: [now, taskPaymentRow.task_id],
+          });
+        }
+        await appendTaskEvent(updateDb, {
+          taskId: taskPaymentRow.task_id,
+          eventType: status === "confirmed" ? "payment_confirmed" : "payment_failed",
+          status: nextStatus,
+          message: status === "confirmed"
+            ? `Payment confirmed by the chain receipt after ${confirmations.toString()} confirmations.`
+            : "The chain receipt reports that this payment operation failed; it is not counted as task spend.",
+          userOpHash,
+          transactionHash: transactionHash.toLowerCase(),
+          createdAt: now,
+        });
+      }
     }
     if (status === "failed") {
       await updateDb.execute({
@@ -1521,8 +2304,8 @@ async function processUserOperationReceipt(env: Env, operation: TrackedOperation
     blockNumber: blockNumber.toString(),
     confirmations: confirmations.toString(),
     gas: {
-      used: typeof receiptData.actualGasUsed === "string" ? receiptData.actualGasUsed : null,
-      costWei: typeof receiptData.actualGasCost === "string" ? receiptData.actualGasCost : null,
+      used: verifiedReceipt.actualGasUsed.toString(),
+      costWei: verifiedReceipt.actualGasCost.toString(),
     },
   };
 }
@@ -1605,12 +2388,13 @@ app.post("/api/userops/:hash/sync", async (c) => {
   if (!/^0x[0-9a-f]{64}$/.test(userOpHash)) return c.json({ error: "USEROP_HASH_INVALID" }, 400);
   try {
     const session = await requireSession(c.env, c.req.raw, true);
-    if (!c.env.RPC_URL || !c.env.BUNDLER_URL) return c.json({ error: "RPC_OR_BUNDLER_NOT_CONFIGURED" }, 503);
+    const missingConfig = missingChainSubmissionConfig(c.env);
+    if (missingConfig) return c.json({ error: missingConfig }, 503);
     const db = getDatabase(c.env);
     let operation: TrackedOperation | undefined;
     try {
       const result = await db.execute({
-        sql: `SELECT o.userop_hash, o.wallet_id, o.chain_id, w.address AS sender, o.status, o.agent_id, o.transaction_hash
+        sql: `SELECT o.userop_hash, o.wallet_id, o.chain_id, o.entry_point, w.address AS sender, o.status, o.agent_id, o.transaction_hash
               FROM user_operations o JOIN wallets w ON w.id = o.wallet_id
               WHERE o.userop_hash = ? AND w.user_id = ? LIMIT 1`,
         args: [userOpHash, session.user.id],
@@ -1696,23 +2480,17 @@ app.post("/api/approvals/:id/:action", async (c) => {
       args: [BigInt(requestIdText)],
     });
     if (row.status !== 1) return c.json({ error: "APPROVAL_NOT_PENDING" }, 409);
-    let innerCall: Hex;
-    if (action === "approve") {
-      innerCall = encodeFunctionData({ abi: AegisAccountAbi, functionName: "approve", args: [BigInt(requestIdText)] });
-    } else if (action === "deny") {
-      innerCall = encodeFunctionData({ abi: AegisAccountAbi, functionName: "deny", args: [BigInt(requestIdText)] });
-    } else {
-      innerCall = encodeFunctionData({
-        abi: AegisAccountAbi,
-        functionName: "approveAndAllow",
-        args: [BigInt(requestIdText), body.data.recipient ? getAddress(body.data.recipient) : "0x0000000000000000000000000000000000000000"],
-      });
-    }
+    const call = buildOwnerApprovalCall({
+      accountAddress: wallet.address,
+      action,
+      requestId: BigInt(requestIdText),
+      ...(body.data.recipient ? { recipient: body.data.recipient } : {}),
+    });
     return c.json({
       walletId: wallet.id,
       chainId: wallet.chain_id,
       action,
-      call: { to: getAddress(wallet.address), value: "0", data: innerCall },
+      call,
       requiresOwnerSignature: true,
       approval: {
         requestId: requestIdText,
@@ -2029,6 +2807,40 @@ app.get("/api/x402/food", async (c, next) => {
   return middleware(c, next);
 }, (c) => c.json({ food: "ration-01", days: 1, chainId: 84532 }));
 
+async function assertTaskPaymentAllowed(input: {
+  executor: TaskEventExecutor;
+  taskId: string;
+  agentId: string;
+  amount: string;
+  now: number;
+}): Promise<void> {
+  const taskResult = await input.executor.execute({
+    sql: `SELECT status, max_budget, deadline, allowed_tools_json, cancellation_requested_at
+          FROM tasks WHERE id = ? AND agent_id = ? LIMIT 1`,
+    args: [input.taskId, input.agentId],
+  });
+  const task = taskResult.rows[0] as unknown as {
+    status: string; max_budget: string; deadline: number | null; allowed_tools_json: string;
+    cancellation_requested_at: number | null;
+  } | undefined;
+  if (!task) throw new AuthError(404, "TASK_NOT_FOUND");
+  if (!["running", "resuming", "waiting_for_payment"].includes(task.status)) throw new AuthError(409, "TASK_NOT_EXECUTABLE");
+  if (task.cancellation_requested_at !== null) throw new AuthError(409, "TASK_CANCELLATION_REQUESTED");
+  if (task.deadline !== null && task.deadline <= input.now) throw new AuthError(409, "TASK_DEADLINE_EXPIRED");
+  let tools: unknown;
+  try { tools = JSON.parse(task.allowed_tools_json); } catch { tools = []; }
+  if (!Array.isArray(tools) || (!tools.includes("pay") && !tools.includes("buy_paid_resource"))) {
+    throw new AuthError(403, "TASK_PAYMENT_TOOL_NOT_ALLOWED");
+  }
+  const payments = await input.executor.execute({
+    sql: `SELECT amount FROM task_payments WHERE task_id = ?
+          AND status IN ('prepared', 'submitted', 'included', 'confirmed')`,
+    args: [input.taskId],
+  });
+  const reserved = (payments.rows as unknown as Array<{ amount: string }>).reduce((total, payment) => total + BigInt(payment.amount), 0n);
+  if (reserved + BigInt(input.amount) > BigInt(task.max_budget)) throw new AuthError(422, "TASK_BUDGET_EXCEEDED");
+}
+
 app.post("/api/gateway/intent", async (c) => {
   const body = AgentIntentSchema.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: "INVALID_AGENT_INTENT", issues: body.error.issues }, 400);
@@ -2036,6 +2848,20 @@ app.post("/api/gateway/intent", async (c) => {
   try {
     const agent = await requireAgent(c.env, c.req.raw);
     if (!await consumeRateLimit(c.env, `gateway-agent:${agent.id}`, rateLimitFor(c.env, 30), 60)) return c.json({ error: "RATE_LIMITED" }, 429);
+    if (body.data.taskId) {
+      const taskDb = getDatabase(c.env);
+      try {
+        await assertTaskPaymentAllowed({
+          executor: taskDb,
+          taskId: body.data.taskId,
+          agentId: agent.id,
+          amount: body.data.amount,
+          now: Math.floor(Date.now() / 1_000),
+        });
+      } finally {
+        taskDb.close();
+      }
+    }
     const replayDb = getDatabase(c.env);
     try {
       const replay = await replayDb.execute({
@@ -2351,6 +3177,43 @@ app.post("/api/gateway/intent", async (c) => {
           body.data.amount, token.toLowerCase(), preparedTransactionId, passport.passportHash, riskAssessmentHash,
           decision === "deny" ? "denied" : "prepared", nowPersisted, nowPersisted],
       });
+      if (body.data.taskId) {
+        if (decision === "allow") {
+          await assertTaskPaymentAllowed({
+            executor: persistenceTx,
+            taskId: body.data.taskId,
+            agentId: agent.id,
+            amount: body.data.amount,
+            now: nowPersisted,
+          });
+          await persistenceTx.execute({
+            sql: `INSERT INTO task_payments
+                  (id, task_id, agent_id, intent_id, amount, status, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, 'prepared', ?, ?)`,
+            args: [crypto.randomUUID(), body.data.taskId, agent.id, body.data.intentId, body.data.amount, nowPersisted, nowPersisted],
+          });
+        }
+        const taskStatus = decision === "allow" ? "waiting_for_payment"
+          : decision === "needs_approval" ? "waiting_for_approval" : null;
+        if (taskStatus) {
+          await persistenceTx.execute({
+            sql: "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND agent_id = ?",
+            args: [taskStatus, nowPersisted, body.data.taskId, agent.id],
+          });
+        }
+        await appendTaskEvent(persistenceTx, {
+          taskId: body.data.taskId,
+          eventType: decision === "allow" ? "payment_prepared"
+            : decision === "needs_approval" ? "approval_requested" : "payment_denied",
+          status: taskStatus ?? decision,
+          message: decision === "allow"
+            ? "Payment passed gateway policy evaluation and is awaiting an agent-signed UserOperation; this is not a confirmed payment."
+            : decision === "needs_approval"
+              ? "The gateway requires approval; no payment was submitted."
+              : "Gateway policy denied this payment; no payment was submitted.",
+          createdAt: nowPersisted,
+        });
+      }
       if (risk.level === "high" || risk.level === "critical") {
         notificationId = crypto.randomUUID();
         await persistenceTx.execute({
@@ -2393,6 +3256,7 @@ app.post("/api/gateway/intent", async (c) => {
       : null;
     return c.json({
       intentId: body.data.intentId,
+      taskId: body.data.taskId ?? null,
       decision,
       dispatch,
       ruleTrace: passport.evaluation.trace,

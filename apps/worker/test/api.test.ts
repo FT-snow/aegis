@@ -19,10 +19,14 @@ function env(overrides: Partial<Env> = {}): Env {
 
 test("health response never claims chain submission is ready without config", async () => {
   const response = await app.request("/api/health", {}, env());
-  const result = await response.json() as { services: { openrouter: boolean }; chain: { submission: string; configured: boolean } };
+  const result = await response.json() as {
+    services: { openrouter: boolean };
+    chain: { submission: string; configured: boolean; missingConfiguration: string[] };
+  };
   assert.equal(response.status, 200);
   assert.equal(result.chain.submission, "disabled-until-rpc-bundler-and-factory-are-configured");
   assert.equal(result.chain.configured, false);
+  assert.deepEqual(result.chain.missingConfiguration, ["RPC_URL", "BUNDLER_URL", "AEGIS_FACTORY_ADDRESS"]);
   assert.equal(result.services.openrouter, false);
 });
 

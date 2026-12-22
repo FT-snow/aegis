@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { ApiError, apiRequest, errorMessage, formatAtomic, shortAddress } from "../api";
 import type { Agent, Approval, Wallet } from "../types";
 import { useAppData } from "../appdata";
-import { Alert, Empty, ErrorBlock, Loading, OwnerSignDialog, PageHeader, Panel, StatusBadge, type PreparedCall } from "../ui";
+import { Alert, Empty, ErrorBlock, Loading, OwnerUserOperationDialog, PageHeader, Panel, StatusBadge, type PreparedCall } from "../ui";
 import { formatTimestamp } from "../format";
+import { isDemoMode } from "../demo";
 
 interface ApprovalAction {
   action: "approve" | "deny" | "whitelist";
@@ -23,6 +24,8 @@ export function Approvals() {
   const [actionError, setActionError] = useState("");
   const [recipient, setRecipient] = useState("");
   const [pendingAction, setPendingAction] = useState<ApprovalAction | null>(null);
+  const [demoNotice, setDemoNotice] = useState("");
+  const demoMode = isDemoMode();
 
   useEffect(() => {
     if (!walletId && wallets.length > 0) setWalletId(wallets[0].id);
@@ -61,9 +64,19 @@ export function Approvals() {
     const key = `${approval.request_id}:${action}`;
     setBusyId(key);
     setActionError("");
+    setDemoNotice("");
     try {
       const body: { walletId: string; recipient?: string } = { walletId };
       if (action === "whitelist" && recipient.trim()) body.recipient = recipient.trim();
+      if (demoMode) {
+        await apiRequest(`/approvals/${encodeURIComponent(String(approval.request_id))}/${action}`, {
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+        setDemoNotice(`Demo only: this approval was ${action === "deny" ? "denied" : "approved"} locally. No owner signature or transaction was created.`);
+        await load(walletId);
+        return;
+      }
       const response = await apiRequest<{ call: PreparedCall }>(
         `/approvals/${encodeURIComponent(String(approval.request_id))}/${action}`,
         { method: "POST", body: JSON.stringify(body) },
@@ -97,11 +110,12 @@ export function Approvals() {
     <div className="page">
       <PageHeader
         title="Approvals"
-        description="Requests agents raised that exceed their policy. Decisions return calldata you sign in your wallet."
+        description={demoMode ? "Review sample requests and simulate an owner decision. Demo approvals never sign or submit transactions." : "Requests agents raised that exceed their policy. Decisions return calldata you sign in your wallet."}
         actions={<button className="button button-secondary" type="button" onClick={() => { refresh(); if (walletId) void load(walletId); }}>Refresh</button>}
       />
 
       {walletsError && <Alert kind="info">{walletsError}</Alert>}
+      {demoNotice && <Alert kind="info">{demoNotice}</Alert>}
 
       {wallets.length === 0 && !walletsLoading && (
         <Panel index={1}><Empty title="No wallets">The approval inbox is scoped per wallet.</Empty></Panel>
@@ -159,7 +173,7 @@ export function Approvals() {
                             disabled={!pending || busyId !== "" || walletId === ""}
                             onClick={() => void act(approval, wallets.find((wallet) => wallet.id === walletId)!, "approve")}
                           >
-                            {busyId === `${approval.request_id}:approve` ? "…" : "Approve"}
+                            {busyId === `${approval.request_id}:approve` ? "…" : demoMode ? "Simulate approve" : "Approve"}
                           </button>
                           <button
                             className="button button-small button-danger"
@@ -167,16 +181,16 @@ export function Approvals() {
                             disabled={!pending || busyId !== "" || walletId === ""}
                             onClick={() => void act(approval, wallets.find((wallet) => wallet.id === walletId)!, "deny")}
                           >
-                            {busyId === `${approval.request_id}:deny` ? "…" : "Deny"}
+                            {busyId === `${approval.request_id}:deny` ? "…" : demoMode ? "Simulate deny" : "Deny"}
                           </button>
-                          <button
+                          {!demoMode && <button
                             className="button button-small button-secondary"
                             type="button"
                             disabled={!pending || busyId !== "" || walletId === ""}
                             onClick={() => void act(approval, wallets.find((wallet) => wallet.id === walletId)!, "whitelist")}
                           >
                             {busyId === `${approval.request_id}:whitelist` ? "…" : "Whitelist"}
-                          </button>
+                          </button>}
                         </div>
                       </td>
                     </tr>
@@ -185,7 +199,7 @@ export function Approvals() {
               </tbody>
             </table>
           </div>
-          <label className="whitelist-recipient">
+          {!demoMode && <label className="whitelist-recipient">
             <span>Optional recipient override for whitelist calls</span>
             <input
               value={recipient}
@@ -194,19 +208,21 @@ export function Approvals() {
               pattern="^$|^0x[0-9a-fA-F]{40}$"
               spellCheck={false}
             />
-          </label>
+          </label>}
           {actionError && <Alert>{actionError}</Alert>}
         </Panel>
       )}
 
-      <OwnerSignDialog
+      <OwnerUserOperationDialog
         open={pendingAction !== null}
         onClose={() => { setPendingAction(null); if (walletId) void load(walletId); }}
+        walletId={pendingAction?.wallet.id ?? walletId}
+        ownerAddress={pendingAction?.wallet.owner_address ?? pendingAction?.wallet.ownerAddress ?? ""}
         call={pendingAction?.call ?? null}
         title={pendingAction ? `Owner action · ${pendingAction.action}` : "Owner signature required"}
         contextNote={
           pendingAction
-            ? `${pendingAction.note} The request stays pending on-chain until this transaction is confirmed and receipt sync runs.`
+            ? `${pendingAction.note} The request stays pending until the owner-signed UserOperation is included and its chain receipt is verified.`
             : undefined
         }
       />

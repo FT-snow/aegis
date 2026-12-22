@@ -44,7 +44,7 @@ export function NavMenu({ className = "" }: { className?: string }) {
 }
 
 export default function Navbar() {
-  const { user, signOut } = useAppData();
+  const { user, signOut, demoMode } = useAppData();
   const { path } = useRouter();
   const [sheetOpen, setSheetOpen] = useState(false);
   const closeSheet = useCallback(() => setSheetOpen(false), []);
@@ -56,12 +56,12 @@ export default function Navbar() {
       <div className="navbar-02-inner">
         <div className="navbar-02-brand-group">
           <Logo />
-          {user?.email && <span className="navbar-02-account" title={user.email}>{user.email}</span>}
+          {user?.email && <span className="navbar-02-account" title={user.email}>{demoMode ? "Prakhar · Demo" : user.email}</span>}
         </div>
         <NavMenu className="navbar-02-desktop-menu" />
         <div className="navbar-02-actions">
           <Link to="/tasks" className="button button-primary navbar-02-task">New task</Link>
-          <button type="button" className="navbar-02-signout-inline" onClick={() => void signOut()}>Sign out</button>
+          <button type="button" className="navbar-02-signout-inline" onClick={() => void signOut()}>{demoMode ? "Exit demo" : "Sign out"}</button>
           <button
             type="button"
             className="navbar-02-menu-trigger"

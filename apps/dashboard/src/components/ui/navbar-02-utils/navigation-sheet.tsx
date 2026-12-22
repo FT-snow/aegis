@@ -43,7 +43,7 @@ export function NavigationSheet({
   onClose: () => void;
 }) {
   const { path } = useRouter();
-  const { signOut } = useAppData();
+  const { signOut, demoMode } = useAppData();
   const panel = useRef<HTMLElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const reduceMotion = useReducedMotion();
@@ -159,7 +159,7 @@ export function NavigationSheet({
                   void signOut();
                 }}
               >
-                Sign out
+                {demoMode ? "Exit demo" : "Sign out"}
               </button>
             </div>
           </motion.aside>

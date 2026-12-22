@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { apiRequest, formatAtomic } from "../api";
 import type { Agent, Wallet } from "../types";
 import { useAppData } from "../appdata";
-import { Alert, Empty, ErrorBlock, Loading, OwnerSignDialog, PageHeader, Panel, StatusBadge, type PreparedCall } from "../ui";
+import { Alert, Empty, ErrorBlock, Loading, OwnerUserOperationDialog, PageHeader, Panel, StatusBadge, type PreparedCall } from "../ui";
 import { Link } from "../router";
 import { explorerTxUrl, formatTimestamp, truncateMiddle } from "../format";
 import { functionSelector } from "../keccak";
+import { isDemoMode } from "../demo";
 
 interface TraceRule {
   id: string;
@@ -63,16 +64,19 @@ function parseTrace(raw: string | null | undefined): { rules: TraceRule[]; risk:
 
 export function Security() {
   const { wallets, walletsLoading, walletsError } = useAppData();
+  const demoMode = isDemoMode();
   const [agents, setAgents] = useState<Agent[] | null>(null);
   const [agentsError, setAgentsError] = useState("");
   const [policies, setPolicies] = useState<Array<{ agent: Agent; walletId: string; policy: Record<string, unknown> | null; error: string | null }>>([]);
   const [bundles, setBundles] = useState<WalletEventBundle[]>([]);
   const [bundleLoading, setBundleLoading] = useState(true);
   const [revokeCall, setRevokeCall] = useState<PreparedCall | null>(null);
+  const [revokeWallet, setRevokeWallet] = useState<Wallet | null>(null);
   const [revokeOpen, setRevokeOpen] = useState(false);
   const [revokeNote, setRevokeNote] = useState("");
   const [revokeBusyId, setRevokeBusyId] = useState("");
   const [pauseCall, setPauseCall] = useState<PreparedCall | null>(null);
+  const [pauseWallet, setPauseWallet] = useState<Wallet | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [pauseNote, setPauseNote] = useState("");
 
@@ -135,11 +139,15 @@ export function Security() {
   async function revokeAgent(agent: Agent) {
     setRevokeBusyId(agent.id);
     try {
+      const walletId = agent.wallet_id ?? agent.walletId ?? "";
+      const wallet = wallets.find((entry) => entry.id === walletId);
+      if (!wallet || !(wallet.owner_address ?? wallet.ownerAddress)) throw new Error("Wallet owner address is unavailable.");
       const response = await apiRequest<{ call: PreparedCall }>(`/agents/${encodeURIComponent(agent.id)}/revoke`, {
         method: "POST",
         body: "{}",
       });
       setRevokeCall(response.call);
+      setRevokeWallet(wallet);
       setRevokeNote(`Revoke ${agent.name}'s session key. Status changes only after the confirmed KeyRevoked event.`);
       setRevokeOpen(true);
     } catch {
@@ -155,6 +163,7 @@ export function Security() {
     // pause() and unpause() take no arguments; the account itself is the call target.
     const selector = functionSelector(pause ? "pause()" : "unpause()");
     setPauseCall({ to: wallet.address, value: "0", data: selector });
+    setPauseWallet(wallet);
     setPauseNote(
       `${pause ? "Pause" : "Unpause"} wallet ${truncateMiddle(wallet.address, 10, 8)}. Calldata built locally from the AegisAccount ABI — nothing was submitted. While paused, no agent session key can act.`,
     );
@@ -188,9 +197,10 @@ export function Security() {
     <div className="page">
       <PageHeader
         title="Security"
-        description="Session keys, owner calldata builders, policy state, and risk restrictions."
+        description={demoMode ? "Sample policy, rule traces and risk records for the local-only demo workspace." : "Session keys, owner calldata builders, policy state, and risk restrictions."}
       />
 
+      {demoMode && <Alert kind="info">Owner signing, revocation, pause, and unpause are disabled in this simulation. Sample limits and traces are illustrative only.</Alert>}
       {walletsError && <Alert kind="info">{walletsError}</Alert>}
       {agentsError && <ErrorBlock error={new Error(agentsError)} />}
 
@@ -220,7 +230,7 @@ export function Security() {
                           <button
                             className="button button-small button-danger"
                             type="button"
-                            disabled={agent.status !== "active" || revokeBusyId === agent.id}
+                            disabled={demoMode || agent.status !== "active" || revokeBusyId === agent.id}
                             onClick={() => void revokeAgent(agent)}
                           >
                             {revokeBusyId === agent.id ? "…" : "Revoke"}
@@ -238,8 +248,8 @@ export function Security() {
         <Panel className="bento-counts" index={2}>
           <div className="panel-top"><h2>Pause / unpause</h2></div>
           <p className="muted small">
-            Builds owner calldata for the account&apos;s pause() and unpause() selectors. No API endpoint performs this — the calldata is
-            constructed locally from the AegisAccount ABI. Signing happens only in your wallet.
+            Builds an owner-signed UserOperation for the account&apos;s pause() and unpause() selectors. The dashboard submits the
+            operation only after your browser wallet signs it, then checks the chain receipt.
           </p>
           {wallets.length === 0 && !walletsLoading && <p className="muted small">No wallets to act on.</p>}
           <ul className="simple-list">
@@ -247,8 +257,8 @@ export function Security() {
               <li key={wallet.id} className="pause-row">
                 <code>{truncateMiddle(wallet.address, 8, 6)}</code>
                 <div className="row-actions">
-                  <button className="button button-small button-danger" type="button" onClick={() => buildPauseCalldata(wallet, true)}>Pause</button>
-                  <button className="button button-small button-secondary" type="button" onClick={() => buildPauseCalldata(wallet, false)}>Unpause</button>
+                  <button className="button button-small button-danger" type="button" disabled={demoMode} onClick={() => buildPauseCalldata(wallet, true)}>Pause</button>
+                  <button className="button button-small button-secondary" type="button" disabled={demoMode} onClick={() => buildPauseCalldata(wallet, false)}>Unpause</button>
                 </div>
               </li>
             ))}
@@ -365,16 +375,20 @@ export function Security() {
         </Panel>
       </div>
 
-      <OwnerSignDialog
+      <OwnerUserOperationDialog
         open={revokeOpen}
-        onClose={() => { setRevokeOpen(false); setRevokeNote(""); }}
+        onClose={() => { setRevokeOpen(false); setRevokeNote(""); setRevokeWallet(null); }}
+        walletId={revokeWallet?.id ?? ""}
+        ownerAddress={revokeWallet?.owner_address ?? revokeWallet?.ownerAddress ?? ""}
         call={revokeCall}
         title="Revoke session key"
         contextNote={revokeNote || undefined}
       />
-      <OwnerSignDialog
+      <OwnerUserOperationDialog
         open={pauseOpen}
-        onClose={() => { setPauseOpen(false); setPauseNote(""); }}
+        onClose={() => { setPauseOpen(false); setPauseNote(""); setPauseWallet(null); }}
+        walletId={pauseWallet?.id ?? ""}
+        ownerAddress={pauseWallet?.owner_address ?? pauseWallet?.ownerAddress ?? ""}
         call={pauseCall}
         title={pauseNote.startsWith("Pause ") ? "Pause wallet" : "Unpause wallet"}
         contextNote={pauseNote || undefined}

@@ -4,18 +4,20 @@ import type { Agent, Wallet } from "../types";
 import { useAppData } from "../appdata";
 import { Link } from "../router";
 import { Alert, Empty, ErrorBlock, Loading, PageHeader, Panel, StatusBadge } from "../ui";
-import { formatTimestamp } from "../format";
+import { explorerTxUrl, formatTimestamp } from "../format";
 
 interface TaskRecord {
   id: string;
   agent_id?: string;
   wallet_id?: string;
+  task_type?: string;
   title?: string;
   goal?: string;
   status: string;
   max_budget?: string;
   budget_spent?: string;
   created_at?: number;
+  approval_request_id?: string | number;
   result_json?: string | null;
   error_json?: string | null;
   [key: string]: unknown;
@@ -35,12 +37,42 @@ interface TaskEvent {
 
 const TOOLS = ["get_balance", "get_policy", "browse", "pay", "request_approval", "buy_paid_resource"];
 
+const TASK_PRESETS = [
+  {
+    id: "food",
+    label: "Food",
+    meta: "Place a meal order",
+    title: "Order lunch",
+    goal: "Find a suitable meal from the selected merchant and prepare the purchase for owner review. Do not complete a purchase without approval.",
+    budget: "10.00",
+    tools: ["get_balance", "get_policy", "browse", "pay", "request_approval"],
+  },
+  {
+    id: "research",
+    label: "Research",
+    meta: "Find and summarize",
+    title: "Prepare a research brief",
+    goal: "Find reliable sources on the requested topic, compare the key findings, and return a concise summary with links. Ask before purchasing any paid resource.",
+    budget: "5.00",
+    tools: ["get_balance", "get_policy", "browse", "buy_paid_resource", "request_approval"],
+  },
+  {
+    id: "shopping",
+    label: "Shopping",
+    meta: "Compare before buying",
+    title: "Compare product options",
+    goal: "Compare approved vendors for the requested item, report price and delivery options, and request owner approval before placing an order.",
+    budget: "25.00",
+    tools: ["get_balance", "get_policy", "browse", "pay", "request_approval"],
+  },
+] as const;
+
 function eventTime(value: unknown): string {
   return typeof value === "number" ? formatTimestamp(value) : "—";
 }
 
 export function Tasks() {
-  const { wallets } = useAppData();
+  const { wallets, demoMode } = useAppData();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentError, setAgentError] = useState("");
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
@@ -50,10 +82,13 @@ export function Tasks() {
   const [selectedId, setSelectedId] = useState("");
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [eventsError, setEventsError] = useState("");
-  const [agentId, setAgentId] = useState("");
-  const [title, setTitle] = useState("");
-  const [goal, setGoal] = useState("");
-  const [budget, setBudget] = useState("");
+  const [agentId, setAgentId] = useState(() => new URLSearchParams(window.location.search).get("agent") ?? "");
+  const [taskType, setTaskType] = useState<(typeof TASK_PRESETS)[number]["id"]>("food");
+  const [title, setTitle] = useState<string>(TASK_PRESETS[0].title);
+  const [goal, setGoal] = useState<string>(TASK_PRESETS[0].goal);
+  const [budget, setBudget] = useState<string>(TASK_PRESETS[0].budget);
+  const [merchant, setMerchant] = useState("Harvest Bowl");
+  const [paymentAmount, setPaymentAmount] = useState("3.20");
   const [deadline, setDeadline] = useState("");
   const [approvalRequired, setApprovalRequired] = useState(true);
   const [allowedTools, setAllowedTools] = useState<string[]>(["get_balance", "get_policy", "browse", "pay", "request_approval", "buy_paid_resource"]);
@@ -61,10 +96,12 @@ export function Tasks() {
   const [cancelBusy, setCancelBusy] = useState(false);
   const [formError, setFormError] = useState("");
   const [formNotice, setFormNotice] = useState("");
+  const [approvalRequestId, setApprovalRequestId] = useState<string | number | null>(null);
 
   async function loadTasks() {
     setLoading(true);
     setLoadError("");
+    setAgentError("");
     setTaskApiMissing(false);
     try {
       const agentResponse = await apiRequest<{ agents: Agent[] }>("/agents");
@@ -84,6 +121,7 @@ export function Tasks() {
       });
       collected.sort((left, right) => (right.created_at ?? 0) - (left.created_at ?? 0));
       setTasks(collected);
+      setSelectedId((previous) => collected.some((task) => task.id === previous) ? previous : collected[0]?.id ?? "");
       setTaskApiMissing(missing);
       if (failures.length > 0) setLoadError(failures[0]);
     } catch (error) {
@@ -97,22 +135,55 @@ export function Tasks() {
 
   useEffect(() => { void loadTasks(); }, []);
 
+  const selectedTask = useMemo(() => tasks.find((task) => task.id === selectedId) ?? null, [tasks, selectedId]);
+  const agent = agents.find((item) => item.id === agentId);
+  const agentWallet = wallets.find((wallet: Wallet) => wallet.id === (agent?.wallet_id ?? agent?.walletId));
+  const selectedTaskIsActive = Boolean(selectedTask && ["queued", "planning", "running", "waiting_for_payment", "waiting_for_approval", "resuming"].includes(selectedTask.status));
+
   useEffect(() => {
     if (!selectedId) { setEvents([]); return; }
     let current = true;
     setEventsError("");
-    apiRequest<{ events?: TaskEvent[] }>(`/tasks/${encodeURIComponent(selectedId)}/events`)
-      .then((response) => { if (current) setEvents(response.events ?? []); })
-      .catch((error: unknown) => { if (current) { setEvents([]); setEventsError(errorMessage(error)); } });
-    return () => { current = false; };
-  }, [selectedId]);
-
-  const selectedTask = useMemo(() => tasks.find((task) => task.id === selectedId) ?? null, [tasks, selectedId]);
-  const agent = agents.find((item) => item.id === agentId);
-  const agentWallet = wallets.find((wallet: Wallet) => wallet.id === (agent?.wallet_id ?? agent?.walletId));
+    const loadTimeline = async () => {
+      try {
+        const response = await apiRequest<{ events?: TaskEvent[] }>(`/tasks/${encodeURIComponent(selectedId)}/events`);
+        if (current) setEvents(response.events ?? []);
+      } catch (error) {
+        if (current) { setEvents([]); setEventsError(errorMessage(error)); }
+      }
+      if (!selectedTask?.agent_id) return;
+      try {
+        const response = await apiRequest<{ tasks?: TaskRecord[] }>(`/agents/${encodeURIComponent(selectedTask.agent_id)}/tasks`);
+        const latest = response.tasks?.find((task) => task.id === selectedId);
+        if (current && latest) setTasks((previous) => previous.map((task) => task.id === selectedId ? { ...task, ...latest } : task));
+      } catch {
+        // Keep the last task status if the API cannot refresh it.
+      }
+    };
+    void loadTimeline();
+    const timer = selectedTaskIsActive ? window.setInterval(() => void loadTimeline(), 5_000) : null;
+    return () => {
+      current = false;
+      if (timer !== null) window.clearInterval(timer);
+    };
+  }, [selectedId, selectedTask?.agent_id, selectedTaskIsActive]);
 
   function toggleTool(tool: string) {
     setAllowedTools((current) => current.includes(tool) ? current.filter((item) => item !== tool) : [...current, tool]);
+  }
+
+  function choosePreset(presetId: (typeof TASK_PRESETS)[number]["id"]) {
+    const preset = TASK_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return;
+    setTaskType(preset.id);
+    setTitle(preset.title);
+    setGoal(preset.goal);
+    setBudget(preset.budget);
+    setAllowedTools([...preset.tools]);
+    if (preset.id === "food") setApprovalRequired(true);
+    setFormError("");
+    setFormNotice("");
+    setApprovalRequestId(null);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -120,29 +191,41 @@ export function Tasks() {
     setBusy(true);
     setFormError("");
     setFormNotice("");
+    setApprovalRequestId(null);
     try {
       if (!agentId) throw new Error("Choose an agent before assigning a task.");
       if (allowedTools.length === 0) throw new Error("Choose at least one tool for this task.");
       const maxBudget = parseUnits(budget, 6);
-      const response = await apiRequest<{ task?: TaskRecord }>(`/agents/${encodeURIComponent(agentId)}/tasks`, {
+      const foodTask = demoMode && taskType === "food";
+      const paymentAtomic = foodTask ? parseUnits(paymentAmount, 6) : undefined;
+      if (foodTask && paymentAtomic && BigInt(paymentAtomic) > BigInt(maxBudget)) {
+        throw new Error("The sample purchase amount cannot exceed this task’s maximum budget.");
+      }
+      const response = await apiRequest<{ task?: TaskRecord; approval?: { request_id: string | number } }>(`/agents/${encodeURIComponent(agentId)}/tasks`, {
         method: "POST",
         body: JSON.stringify({
           title: title.trim(),
           goal: goal.trim(),
           maxBudget,
           allowedTools,
-          approvalRequired,
+          approvalRequired: foodTask ? true : approvalRequired,
+          ...(demoMode ? {
+            taskType,
+            ...(foodTask ? { merchant: merchant.trim(), paymentAmount: paymentAtomic } : {}),
+          } : {}),
           ...(deadline ? { deadline: Math.floor(new Date(deadline).getTime() / 1000) } : {}),
         }),
       });
       if (!response.task?.id) throw new Error("The API did not return a task record. No task status is being shown.");
       setTasks((current) => [response.task!, ...current]);
       setSelectedId(response.task.id);
-      setTitle("");
-      setGoal("");
-      setBudget("");
       setDeadline("");
-      setFormNotice("Task record received from the API. Follow its live status and event history below.");
+      setApprovalRequestId(response.approval?.request_id ?? null);
+      setFormNotice(response.approval
+        ? `Food task added to this browser’s sample activity. Payment request ${response.approval.request_id} is waiting for simulated owner review; nothing was sent.`
+        : demoMode
+          ? "Task added to local sample activity. No agent service was called and no funds moved."
+          : "Task record received from the API. Follow its live status and event history below.");
     } catch (error) {
       setFormError(errorMessage(error));
       if (error instanceof ApiError && error.status === 404) setTaskApiMissing(true);
@@ -170,21 +253,40 @@ export function Tasks() {
     <div className="page tasks-page">
       <PageHeader
         title="Tasks"
-        description="Give an agent an outcome to achieve. A task budget can narrow permissions, never expand them."
+        description={demoMode ? "Choose a task type and shape its objective. Sample tasks and payment requests stay in this browser; no agent or chain is contacted." : "Give an agent an outcome to achieve. A task budget can narrow permissions, never expand them."}
         actions={<button className="button button-secondary" type="button" onClick={() => void loadTasks()} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button>}
       />
 
+      {demoMode && <Alert kind="info">Local simulation · Task records, approvals, and payment requests below are sample browser data. They are not real agent actions or transactions.</Alert>}
       {taskApiMissing && <Alert kind="info">Task execution endpoints are not available in the current API build. This page will report the API response; it will not create simulated tasks.</Alert>}
       {agentError && <ErrorBlock error={new Error(agentError)} />}
       {loadError && <ErrorBlock error={new Error(loadError)} retry={() => void loadTasks()} />}
 
       <div className="tasks-layout">
         <Panel className="task-composer" index={1}>
-          <div className="panel-top"><div><p className="eyebrow">NEW OBJECTIVE</p><h2>Assign a task</h2></div><span className="task-step">01 / GOAL</span></div>
+          <div className="panel-top"><div><p className="eyebrow">NEW OBJECTIVE</p><h2>Assign a task</h2></div><span className="task-step">01 / TYPE → GOAL</span></div>
           {agents.length === 0 && !loading ? (
             <Empty title="An agent is required" action={<Link to="/agents" className="button button-primary">Create an agent</Link>}>Authorize an agent before assigning work to it.</Empty>
           ) : (
             <form className="task-form" onSubmit={submit}>
+              <fieldset className="task-type-selector">
+                <legend>Choose a task type</legend>
+                <div className="task-type-grid">
+                  {TASK_PRESETS.map((preset, index) => (
+                    <button
+                      className={`task-type-card${taskType === preset.id ? " selected" : ""}`}
+                      type="button"
+                      key={preset.id}
+                      aria-pressed={taskType === preset.id}
+                      onClick={() => choosePreset(preset.id)}
+                    >
+                      <span className="task-type-index">0{index + 1}</span>
+                      <strong>{preset.label}</strong>
+                      <small>{preset.meta}</small>
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
               <label>Agent
                 <select value={agentId} onChange={(event) => setAgentId(event.target.value)} required disabled={agents.length === 0}>
                   {agents.length === 0 && <option value="">Loading agents…</option>}
@@ -198,6 +300,16 @@ export function Tasks() {
               <label>What should the agent accomplish?
                 <textarea value={goal} onChange={(event) => setGoal(event.target.value)} rows={5} maxLength={4000} placeholder="Find the required research data from the approved API, purchase access if needed, and summarize the findings. Do not spend more than the budget below." required />
               </label>
+              {demoMode && taskType === "food" && (
+                <div className="task-sample-payment">
+                  <div className="task-sample-payment-heading"><span className="note-mark" aria-hidden="true">↗</span><div><strong>Sample purchase request</strong><small>Creating this task also places a simulated request in Approvals.</small></div></div>
+                  <div className="task-fields-row">
+                    <label>Merchant<input value={merchant} onChange={(event) => setMerchant(event.target.value)} maxLength={80} required /></label>
+                    <label>Request amount <span className="input-suffix"><input type="number" min="0.000001" max="1000000" step="0.000001" inputMode="decimal" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} required /><span>USDC</span></span></label>
+                  </div>
+                  <p className="field-help">This sample stays pending for simulated owner review. Approving it will not sign or send a real transaction.</p>
+                </div>
+              )}
               <div className="task-fields-row">
                 <label>Maximum task budget <span className="input-suffix"><input type="number" min="0.000001" max="1000000" step="0.000001" inputMode="decimal" value={budget} onChange={(event) => setBudget(event.target.value)} placeholder="3.00" required /><span>USDC</span></span></label>
                 <label>Deadline <span className="field-help">Optional</span><input type="datetime-local" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></label>
@@ -210,12 +322,16 @@ export function Tasks() {
                   ))}
                 </div>
               </fieldset>
-              <label className="approval-toggle"><input type="checkbox" checked={approvalRequired} onChange={(event) => setApprovalRequired(event.target.checked)} /><span>Pause for owner approval when a payment requires it.</span></label>
+              {demoMode && taskType === "food" ? (
+                <div className="approval-toggle task-approval-required"><span className="approval-check" aria-hidden="true">✓</span><span>Payment request will pause for simulated owner approval.</span></div>
+              ) : (
+                <label className="approval-toggle"><input type="checkbox" checked={approvalRequired} onChange={(event) => setApprovalRequired(event.target.checked)} /><span>Pause for owner approval when a payment requires it.</span></label>
+              )}
               <div className="permission-note"><span className="note-mark" aria-hidden="true">i</span><p>Task budget is an execution limit, not a new wallet permission. The agent remains bound by its on-chain session policy.</p></div>
               {formError && <Alert>{formError}</Alert>}
-              {formNotice && <Alert kind="success">{formNotice}</Alert>}
+              {formNotice && <Alert kind="success"><div className="task-created-notice"><span>{formNotice}</span>{approvalRequestId !== null && <Link to="/approvals" className="text-button">Review request {approvalRequestId} →</Link>}</div></Alert>}
               <button className="button button-primary button-large task-submit" type="submit" disabled={busy || loading || agents.length === 0}>
-                {busy ? "Submitting task…" : "Assign task"}<span aria-hidden="true">↗</span>
+                {busy ? "Submitting task…" : demoMode && taskType === "food" ? "Create task & request approval" : "Assign task"}<span aria-hidden="true">↗</span>
               </button>
             </form>
           )}
@@ -223,9 +339,9 @@ export function Tasks() {
 
         <div className="task-monitor">
           <Panel index={2}>
-            <div className="panel-top"><div><p className="eyebrow">EXECUTION</p><h2>Task activity</h2></div><span className="muted small">API-reported</span></div>
+            <div className="panel-top"><div><p className="eyebrow">EXECUTION</p><h2>Task activity</h2></div><span className="muted small">{demoMode ? "Local sample" : "API-reported"}</span></div>
             {loading ? <Loading label="Loading task records" /> : tasks.length === 0 ? (
-              <Empty title="No task records" />
+              <Empty title="No task records" action={null}>{demoMode ? "Choose a task type to create your first local sample." : undefined}</Empty>
             ) : (
               <ul className="task-list">
                 {tasks.map((task) => {
@@ -233,7 +349,7 @@ export function Tasks() {
                   return (
                     <li key={task.id}>
                       <button type="button" className={`task-list-item${selectedId === task.id ? " selected" : ""}`} onClick={() => setSelectedId(task.id)}>
-                        <span className="task-list-main"><strong>{task.title ?? "Untitled task"}</strong><small>{taskAgent?.name ?? shortAddress(task.agent_id)} · {task.created_at ? formatTimestamp(task.created_at) : "Time unavailable"}</small></span>
+                         <span className="task-list-main"><strong>{task.title ?? "Untitled task"}</strong><small>{task.task_type ? `${task.task_type[0].toUpperCase()}${task.task_type.slice(1)} task · ` : ""}{taskAgent?.name ?? shortAddress(task.agent_id)} · {task.created_at ? formatTimestamp(task.created_at) : "Time unavailable"}</small></span>
                         <StatusBadge status={task.status} />
                       </button>
                     </li>
@@ -251,6 +367,7 @@ export function Tasks() {
                   <div><dt>Budget</dt><dd>{selectedTask.max_budget ? `${formatAtomic(selectedTask.max_budget)} USDC` : "Not reported"}</dd></div>
                   <div><dt>Spent</dt><dd>{selectedTask.budget_spent ? `${formatAtomic(selectedTask.budget_spent)} USDC` : "0 USDC reported"}</dd></div>
                 </dl>
+                {selectedTask.approval_request_id && <Link to="/approvals" className="text-button task-review-link">{selectedTask.status === "waiting_for_approval" ? "Review pending request" : "View approval decision"} {selectedTask.approval_request_id} →</Link>}
                 {eventsError && <Alert kind="info">Timeline could not be loaded: {eventsError}</Alert>}
                 {events.length === 0 && !eventsError && <Empty title="No task events returned" />}
                 {events.length > 0 && (
@@ -263,7 +380,7 @@ export function Tasks() {
                           {event.message && <p>{event.message}</p>}
                           {event.tool_name && <span className="tool-tag">{event.tool_name}</span>}
                           {event.userop_hash && <code className="break-all">UserOperation · {event.userop_hash}</code>}
-                          {event.transaction_hash && <a className="text-button" href={`https://sepolia.basescan.org/tx/${event.transaction_hash}`} target="_blank" rel="noreferrer">View transaction ↗</a>}
+                          {explorerTxUrl(event.transaction_hash) && <a className="text-button" href={explorerTxUrl(event.transaction_hash)!} target="_blank" rel="noreferrer">View transaction ↗</a>}
                         </div>
                       </li>
                     ))}

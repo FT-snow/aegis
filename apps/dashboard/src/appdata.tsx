@@ -2,12 +2,15 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { ApiError, apiRequest, errorMessage } from "./api";
 import type { User, Wallet } from "./types";
 import { useRouter } from "./router";
+import { getDemoUser, getDemoWallets, isDemoMode, startDemoMode, stopDemoMode } from "./demo";
 
 export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 
 interface AppDataValue {
   authStatus: AuthStatus;
   authError: string;
+  demoMode: boolean;
+  refreshVersion: number;
   user: User | null;
   sessionExpiresAt: number | null;
   wallets: Wallet[];
@@ -22,16 +25,25 @@ const AppDataContext = createContext<AppDataValue | null>(null);
 
 export function AppDataProvider({ children }: { children: ReactNode }) {
   const { navigate } = useRouter();
-  const [authStatus, setAuthStatus] = useState<AuthStatus>("loading");
+  const [authStatus, setAuthStatus] = useState<AuthStatus>(() => {
+    if (typeof window !== "undefined" && window.location.pathname === "/demo") startDemoMode();
+    return isDemoMode() ? "authenticated" : "loading";
+  });
   const [authError, setAuthError] = useState("");
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<User | null>(() => isDemoMode() ? getDemoUser() : null);
   const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
-  const [wallets, setWallets] = useState<Wallet[]>([]);
+  const [wallets, setWallets] = useState<Wallet[]>(() => isDemoMode() ? getDemoWallets() : []);
   const [walletsLoading, setWalletsLoading] = useState(false);
   const [walletsError, setWalletsError] = useState("");
   const [refreshCount, setRefreshCount] = useState(0);
 
   useEffect(() => {
+    if (isDemoMode()) {
+      setUser(getDemoUser());
+      setAuthError("");
+      setAuthStatus("authenticated");
+      return;
+    }
     let current = true;
     apiRequest<{ user?: User; expiresAt?: number }>("/auth/me")
       .then((response) => {
@@ -60,6 +72,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (authStatus !== "authenticated") return;
+    if (isDemoMode()) {
+      setWallets(getDemoWallets());
+      setWalletsError("");
+      setWalletsLoading(false);
+      return;
+    }
     let current = true;
     setWalletsLoading(true);
     setWalletsError("");
@@ -96,6 +114,16 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   }, [navigate]);
 
   const signOut = useCallback(async () => {
+    if (isDemoMode()) {
+      stopDemoMode();
+      setUser(null);
+      setAuthError("");
+      setSessionExpiresAt(null);
+      setWallets([]);
+      setAuthStatus("unauthenticated");
+      navigate("/", { replace: true });
+      return;
+    }
     try {
       await apiRequest<{ ok: boolean }>("/auth/logout", { method: "POST", body: "{}" });
     } catch {
@@ -110,10 +138,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   }, [navigate]);
 
   const refresh = useCallback(() => setRefreshCount((count) => count + 1), []);
+  const demoMode = isDemoMode();
 
   const value = useMemo<AppDataValue>(() => ({
     authStatus,
     authError,
+    demoMode,
+    refreshVersion: refreshCount,
     user,
     sessionExpiresAt,
     wallets,
@@ -122,7 +153,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     refresh,
     signIn,
     signOut,
-  }), [authStatus, authError, user, sessionExpiresAt, wallets, walletsLoading, walletsError, refresh, signIn, signOut]);
+  }), [authStatus, authError, demoMode, refreshCount, user, sessionExpiresAt, wallets, walletsLoading, walletsError, refresh, signIn, signOut]);
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }

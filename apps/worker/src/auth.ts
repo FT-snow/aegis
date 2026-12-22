@@ -4,6 +4,7 @@ import type { AuthenticatedUser, Env } from "./env.js";
 const PASSWORD_ITERATIONS = 120_000;
 const SESSION_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
 const encoder = new TextEncoder();
+const testDatabaseFactories = new Map<string, () => Client>();
 
 export class AuthError extends Error {
   constructor(readonly status: number, message: string) {
@@ -19,7 +20,16 @@ export interface AuthSession {
 
 export function getDatabase(env: Pick<Env, "TURSO_DATABASE_URL" | "TURSO_AUTH_TOKEN">): Client {
   if (!env.TURSO_DATABASE_URL || !env.TURSO_AUTH_TOKEN) throw new AuthError(503, "DATABASE_NOT_CONFIGURED");
+  const testFactory = testDatabaseFactories.get(env.TURSO_DATABASE_URL);
+  if (testFactory) return testFactory();
   return createClient({ url: env.TURSO_DATABASE_URL, authToken: env.TURSO_AUTH_TOKEN });
+}
+
+/** Test-only local DB injection; production requests cannot populate this registry from env values. */
+export function registerTestDatabase(url: string, factory: () => Client): () => void {
+  if (!url.startsWith("file:")) throw new Error("Test database URLs must use the local file: scheme");
+  testDatabaseFactories.set(url, factory);
+  return () => { testDatabaseFactories.delete(url); };
 }
 
 function bytesToHex(bytes: Uint8Array): string {

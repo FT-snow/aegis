@@ -7,6 +7,7 @@ import { useAppData } from "../appdata";
 import { Alert, CopyButton, Empty, ErrorBlock, Loading, Modal, PageHeader, Panel, StatusBadge } from "../ui";
 import { Link } from "../router";
 import { explorerAddressUrl, formatTimestamp, truncateMiddle } from "../format";
+import { isDemoMode } from "../demo";
 
 declare global {
   interface Window {
@@ -464,6 +465,7 @@ function CreateWalletDialog({ open, onClose }: { open: boolean; onClose: () => v
 
 export function Wallets() {
   const { wallets, walletsLoading, walletsError, refresh } = useAppData();
+  const demoMode = isDemoMode();
   const [agents, setAgents] = useState<Agent[] | null>(null);
   const [agentsError, setAgentsError] = useState("");
   const [search, setSearch] = useState("");
@@ -494,8 +496,10 @@ export function Wallets() {
     <div className="page">
       <PageHeader
         title="Wallets"
-        description="Smart accounts derived by the Aegis factory on Base Sepolia."
-        actions={<button className="button button-primary" type="button" onClick={() => setCreateOpen(true)}>Create wallet</button>}
+        description={demoMode ? "A sample Prakhar workspace. This wallet is simulated locally and does not exist on Base Sepolia." : "Smart accounts derived by the Aegis factory on Base Sepolia."}
+        actions={demoMode && wallets[0]
+          ? <Link className="button button-primary" to="/tasks">Assign a task</Link>
+          : <button className="button button-primary" type="button" onClick={() => setCreateOpen(true)}>Create wallet</button>}
       />
 
       {walletsError && <ErrorBlock error={new Error(walletsError)} retry={refresh} />}
@@ -523,7 +527,9 @@ export function Wallets() {
         <Panel index={1}>
           <Empty
             title="No wallets yet"
-            action={<button className="button button-primary" type="button" onClick={() => setCreateOpen(true)}>Create your first wallet</button>}
+            action={demoMode && wallets[0]
+              ? <Link className="button button-primary" to={`/wallets/${encodeURIComponent(wallets[0].id)}`}>Open demo wallet</Link>
+              : <button className="button button-primary" type="button" onClick={() => setCreateOpen(true)}>Create your first wallet</button>}
           >
             Enroll a smart account by deriving it from the Aegis factory and signing the owner challenge.
           </Empty>
@@ -537,13 +543,13 @@ export function Wallets() {
       <div className="card-grid">
         {filtered.map((wallet, index) => {
           const deployment = deploymentLabel(wallet.deployment_status ?? wallet.deploymentStatus);
-          const explorer = explorerAddressUrl(wallet.address);
+          const explorer = demoMode ? null : explorerAddressUrl(wallet.address);
           const walletAgents = (agents ?? []).filter((agent) => agent.wallet_id === wallet.id || agent.walletId === wallet.id);
           return (
             <Panel key={wallet.id} className="wallet-card" index={index + 1}>
               <div className="panel-top">
                 <h2 className="wallet-name"><code title={wallet.address}>{truncateMiddle(wallet.address, 10, 8)}</code></h2>
-                <span className={`badge badge-${deployment.group}`}>{deployment.text}</span>
+                <span className={`badge badge-${demoMode ? "warn" : deployment.group}`}>{demoMode ? "Sample wallet" : deployment.text}</span>
               </div>
               <dl className="kv-ledger">
                 <div>
@@ -558,7 +564,7 @@ export function Wallets() {
                 </div>
                 <div>
                   <dt>Chain</dt>
-                  <dd className="num">{wallet.chain_id ?? wallet.chainId ?? "—"}</dd>
+                  <dd className="num">{demoMode ? "84532 · simulated" : wallet.chain_id ?? wallet.chainId ?? "—"}</dd>
                 </div>
                 <div>
                   <dt>Agents</dt>
@@ -579,7 +585,7 @@ export function Wallets() {
         })}
       </div>
 
-      <CreateWalletDialog open={createOpen} onClose={() => setCreateOpen(false)} />
+      <CreateWalletDialog open={!demoMode && createOpen} onClose={() => setCreateOpen(false)} />
     </div>
   );
 }
@@ -648,6 +654,10 @@ export function WalletDetail({ walletId }: { walletId: string }) {
 
   async function prepareTransfer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isDemoMode()) {
+      setTransferError("Owner transfers are disabled in local demo mode. Create a sample task to explore the simulated approval flow.");
+      return;
+    }
     setTransferError("");
     setTransferResult(null);
     setTransferBusy(true);
@@ -668,6 +678,7 @@ export function WalletDetail({ walletId }: { walletId: string }) {
   }
 
   const wallet = detail ?? wallets.find((entry) => entry.id === walletId) ?? null;
+  const demoMode = isDemoMode();
 
   return (
     <div className="page">
@@ -685,7 +696,7 @@ export function WalletDetail({ walletId }: { walletId: string }) {
           <Panel index={1}>
             <div className="panel-top">
               <h2>Account</h2>
-              <StatusBadge status={wallet.deployment_status ?? wallet.deploymentStatus ?? undefined} />
+              <StatusBadge status={demoMode ? "simulated" : wallet.deployment_status ?? wallet.deploymentStatus ?? undefined} />
             </div>
             <dl className="kv-ledger">
               <div><dt>Wallet ID</dt><dd><code>{wallet.id}</code></dd></div>
@@ -696,14 +707,14 @@ export function WalletDetail({ walletId }: { walletId: string }) {
               <div><dt>Owner</dt><dd><code className="break-all">{wallet.owner_address ?? wallet.ownerAddress ?? "—"}</code></dd></div>
               <div><dt>Chain ID</dt><dd className="num">{wallet.chain_id ?? wallet.chainId ?? "—"}</dd></div>
               <div><dt>Environment</dt><dd>{wallet.env ?? "—"}</dd></div>
-              <div><dt>Deployment</dt><dd>{deploymentLabel(wallet.deployment_status ?? wallet.deploymentStatus).text}</dd></div>
+              <div><dt>Deployment</dt><dd>{demoMode ? "Not deployed · local sample" : deploymentLabel(wallet.deployment_status ?? wallet.deploymentStatus).text}</dd></div>
               <div><dt>Deployment tx</dt><dd><code className="break-all">{wallet.deployment_tx_hash ?? "—"}</code></dd></div>
               <div>
                 <dt>USDC balance</dt>
                 <dd className="num">{wallet.balance ? `${formatAtomic(wallet.balance.atomic, wallet.balance.decimals)} ${wallet.balance.symbol}` : "—"}</dd>
               </div>
             </dl>
-            {explorerAddressUrl(wallet.address) && (
+            {!isDemoMode() && explorerAddressUrl(wallet.address) && (
               <a className="button button-secondary button-small" href={explorerAddressUrl(wallet.address)!} target="_blank" rel="noreferrer">
                 View on BaseScan ↗
               </a>
@@ -711,15 +722,21 @@ export function WalletDetail({ walletId }: { walletId: string }) {
           </Panel>
 
           <Panel index={2}>
-            <div className="panel-top"><h2>Funding</h2></div>
-            <p className="muted">
-              Base Sepolia is testnet. Fund gas with ETH and operations with test USDC from public faucets (external services — availability is not guaranteed):
-            </p>
-            <ul className="faucet-list">
-              {FAUCETS.map((faucet) => (
-                <li key={faucet.url}><a href={faucet.url} target="_blank" rel="noreferrer" className="text-button">{faucet.name} ↗</a></li>
-              ))}
-            </ul>
+            <div className="panel-top"><h2>{demoMode ? "Sample balance" : "Funding"}</h2></div>
+            {demoMode ? (
+              <Alert kind="info">The displayed 184.27 USDC is illustrative browser data. This sample wallet is not deployed, cannot be funded, and has no connection to Base Sepolia.</Alert>
+            ) : (
+              <>
+                <p className="muted">
+                  Base Sepolia is testnet. Fund gas with ETH and operations with test USDC from public faucets (external services — availability is not guaranteed):
+                </p>
+                <ul className="faucet-list">
+                  {FAUCETS.map((faucet) => (
+                    <li key={faucet.url}><a href={faucet.url} target="_blank" rel="noreferrer" className="text-button">{faucet.name} ↗</a></li>
+                  ))}
+                </ul>
+              </>
+            )}
           </Panel>
 
           <Panel index={3}>
@@ -766,7 +783,7 @@ export function WalletDetail({ walletId }: { walletId: string }) {
             {policiesError && <Alert kind="info">{policiesError}</Alert>}
           </Panel>
 
-          <Panel index={5}>
+          {!isDemoMode() && <Panel index={5}>
             <div className="panel-top"><h2>Prepare owner transfer</h2></div>
             <p className="muted">Prepares an unsigned USDC transfer call for owner signature. Nothing is submitted here.</p>
             {transferError && <Alert>{transferError}</Alert>}
@@ -783,7 +800,7 @@ export function WalletDetail({ walletId }: { walletId: string }) {
                 <button className="button button-primary" type="submit" disabled={transferBusy}>{transferBusy ? "Preparing…" : "Prepare transfer"}</button>
               </div>
             </form>
-          </Panel>
+          </Panel>}
         </div>
       )}
 
