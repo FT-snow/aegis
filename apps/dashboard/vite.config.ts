@@ -11,6 +11,8 @@ export default defineConfig({
           if (id.includes("/framer-motion/")) return "motion";
           if (id.includes("/gsap/")) return "gsap";
           if (id.includes("/lucide-react/")) return "icons";
+          if (id.includes("/viem/") || id.includes("@noble/") || id.includes("@scure/") || id.includes("/ox/") || id.includes("/abitype/")) return "viem";
+          if (id.includes("/react/") || id.includes("/react-dom/") || id.includes("/scheduler/")) return "react";
         },
       },
     },
