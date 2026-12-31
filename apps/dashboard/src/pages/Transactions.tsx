@@ -3,6 +3,7 @@ import { ApiError, apiRequest, errorMessage, formatAtomic } from "../api";
 import { useAppData } from "../appdata";
 import { Alert, Empty, ErrorBlock, Loading, PageHeader, Panel, StatusBadge } from "../ui";
 import { explorerTxUrl, formatTimestamp } from "../format";
+import { isDemoMode } from "../demo";
 
 interface TransactionRow {
   id: string;
@@ -12,6 +13,7 @@ interface TransactionRow {
   tx_hash?: string | null;
   token?: string;
   recipient: string;
+  merchant?: string;
   amount: string;
   status: string;
   source: string;
@@ -27,6 +29,7 @@ const SOURCE_LABELS: Record<string, string> = {
 
 export function Transactions() {
   const { wallets, walletsLoading } = useAppData();
+  const demoMode = isDemoMode();
   const [walletId, setWalletId] = useState("");
   const [rows, setRows] = useState<TransactionRow[] | null>(null);
   const [error, setError] = useState("");
@@ -69,7 +72,7 @@ export function Transactions() {
     <div className="page">
       <PageHeader
         title="Transactions"
-        description="Prepared, submitted, and confirmed transfers reported by the API."
+        description={demoMode ? "Sample payment requests kept in this browser. No chain transactions or hashes are created." : "Prepared, submitted, and confirmed transfers reported by the API."}
       />
 
       {wallets.length === 0 && !walletsLoading && (
@@ -115,7 +118,7 @@ export function Transactions() {
             <table>
               <thead>
                 <tr>
-                  <th>Tx</th><th>Recipient</th><th className="num-cell">Amount</th><th>Status</th><th>Source</th><th>Created</th>
+                   <th>{demoMode ? "Record" : "Tx"}</th><th>{demoMode ? "Merchant / recipient" : "Recipient"}</th><th className="num-cell">Amount</th><th>Status</th><th>Source</th><th>Created</th>
                 </tr>
               </thead>
               <tbody>
@@ -123,8 +126,8 @@ export function Transactions() {
                   const txUrl = explorerTxUrl(row.tx_hash ?? row.userop_hash ?? null);
                   return (
                     <tr key={row.id}>
-                      <td>{txUrl ? <a href={txUrl} target="_blank" rel="noreferrer" className="text-button">{row.tx_hash ? `${row.tx_hash.slice(0, 10)}…` : `${(row.userop_hash ?? "").slice(0, 10)}…`}</a> : <code className="muted">{row.tx_hash ?? row.userop_hash ?? "—"}</code>}</td>
-                      <td><code title={row.recipient}>{row.recipient.slice(0, 10)}…{row.recipient.slice(-6)}</code></td>
+                      <td>{txUrl ? <a href={txUrl} target="_blank" rel="noreferrer" className="text-button">{row.tx_hash ? `${row.tx_hash.slice(0, 10)}…` : `${(row.userop_hash ?? "").slice(0, 10)}…`}</a> : <span className="muted">{demoMode ? "Sample only" : row.tx_hash ?? row.userop_hash ?? "—"}</span>}</td>
+                      <td>{row.merchant ? <span>{row.merchant}<small className="table-subline">{demoMode ? "Browser sample" : "Merchant"}</small></span> : <code title={row.recipient}>{row.recipient.slice(0, 10)}…{row.recipient.slice(-6)}</code>}</td>
                       <td className="num-cell num">{formatAtomic(row.amount)} USDC</td>
                       <td><StatusBadge status={row.status} /></td>
                       <td>{SOURCE_LABELS[row.source] ?? row.source}</td>

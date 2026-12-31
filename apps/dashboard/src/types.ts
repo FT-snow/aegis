@@ -56,6 +56,7 @@ export interface Approval {
   decided_by?: string | null;
   decided_at?: number | null;
   decision_tx?: string | null;
+  task_id?: string;
 }
 
 export interface RuleTrace {

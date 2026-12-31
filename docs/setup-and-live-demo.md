@@ -35,7 +35,7 @@ Copy `.env.example` to `apps/worker/.dev.vars`. Keep real credentials out of sou
 - `APP_ENV=local` and `ALLOWED_CHAIN_IDS=84532,31337` for local development. Use only `84532` for testnet.
 - `RPC_URL` for the one selected chain, `AEGIS_FACTORY_ADDRESS`, and `ENTRY_POINT_ADDRESS` (EntryPoint v0.7).
 - `USDC_ADDRESS`: the official Base Sepolia USDC address for chain `84532`; use a deployed local mock and allow only `31337` for local tests.
-- `BUNDLER_URL` for relaying signed UserOperations. Gateway intent preflight checks policy and returns a prepared call; `/api/gateway/intent/submit` relays an agent-signed operation but never signs on the agent's behalf.
+- `BUNDLER_URL` for relaying signed v0.7 UserOperations. Owner operations must carry a 65-byte signature that recovers the enrolled owner from the exact raw ERC-4337 UserOperation hash. The Worker checks that signature before gas estimation or relay, and rejects a bundler hash that differs from its locally computed hash. Missing RPC or bundler values fail with `RPC_NOT_CONFIGURED` or `BUNDLER_NOT_CONFIGURED`; neither endpoint silently falls back to a local/demo path.
 - `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` for persistent user, wallet, agent, policy, risk, and event records.
 - `AGENT_TOKEN_PEPPER` as a high-entropy secret of at least 32 characters. Only a keyed digest of an agent bearer credential is stored.
 - Optional OpenRouter and x402 variables only for those integrations.
@@ -57,13 +57,13 @@ For deployed simulation archives, create the R2 bucket named in `apps/worker/wra
 3. Add a session key using an owner-signed on-chain call. Register an agent only after the Worker verifies the confirmed `KeyAdded` event and active on-chain key configuration.
 4. Send an authenticated agent intent to `/api/gateway/intent`. The returned decision, passport, and call are preflight artifacts. `allow` does not mean submitted or confirmed.
 5. High/critical ARE output is advisory. A controller call is only a proposal; restrictions are active only after a separate controller-signed UserOperation is included and confirmed.
-6. Approval actions return calldata for the owner wallet to sign. Relay the signed operation, then call `POST /api/userops/:hash/sync`; UI/API status must remain pending until its receipt has five confirmations and is indexed.
+6. Approval actions return an exact self-call to `approve`, `deny`, or `approveAndAllow(requestId, recipient)`; the owner wallet must sign the resulting UserOperation. Relay it, then call `POST /api/userops/:hash/sync`. Sync cross-checks the bundler hash, sender, transaction hash and block against the RPC receipt, then requires the matching EntryPoint `UserOperationEvent`; successful status needs five confirmations.
 7. Run the deterministic simulation separately. Its ledger is simulated; it does not transfer tokens.
 
 ## Acceptance still required
 
 - Foundry: bundle-ordering regression tests **pass** (stale-controller epoch invalidation, execution-time session validity recheck). Broader coverage — session budget reservation/direct bundler bypass, approval bounds, ARE monotonicity, ownership — still to be written.
-- Local bundler simulation plus Base Sepolia acceptance for counterfactual deployment, owner/session UserOperations, approvals, restrictions, receipt sync, and event indexing.
+- Local bundler simulation plus Base Sepolia acceptance for counterfactual deployment, owner/session UserOperations, approvals, restrictions, receipt sync, and event indexing. Unit tests for signature recovery, hash/receipt mismatch rejection, calldata encoding, and missing-config failures are not live-chain acceptance.
 - Turso migration/recovery exercise, WalletRoom/indexer finality, and R2 archive/replay checks.
 
 Until those are completed, do not present controller activation or testnet settlement as verified. Receipt indexing currently runs only when the owner calls the sync endpoint; no background indexer or live update channel is configured.

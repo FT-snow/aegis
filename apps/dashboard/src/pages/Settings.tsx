@@ -3,6 +3,7 @@ import { apiRequest, errorMessage } from "../api";
 import { useAppData } from "../appdata";
 import { Alert, CopyButton, ErrorBlock, Loading, PageHeader, Panel, StatusBadge } from "../ui";
 import { explorerAddressUrl, formatTimestamp, truncateMiddle } from "../format";
+import { isDemoMode } from "../demo";
 
 interface Health {
   service?: string;
@@ -13,6 +14,7 @@ interface Health {
 
 export function Settings() {
   const { user, wallets, sessionExpiresAt, signOut } = useAppData();
+  const demoMode = isDemoMode();
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -42,7 +44,7 @@ export function Settings() {
 
   return (
     <div className="page settings-page">
-      <PageHeader title="Settings" description="Account, network, and session information for this workspace." />
+      <PageHeader title="Settings" description={demoMode ? "Sample identity and local demo environment. No authenticated AEGIS session is used." : "Account, network, and session information for this workspace."} />
       <div className="settings-grid">
         <Panel index={1}>
           <div className="panel-top"><div><p className="eyebrow">ACCOUNT</p><h2>Signed-in identity</h2></div></div>
@@ -56,17 +58,17 @@ export function Settings() {
         </Panel>
 
         <Panel index={2}>
-          <div className="panel-top"><div><p className="eyebrow">NETWORK</p><h2>Execution environment</h2></div><span className="chain-badge"><span className="chain-dot" /> Base Sepolia</span></div>
+          <div className="panel-top"><div><p className="eyebrow">NETWORK</p><h2>Execution environment</h2></div><span className="chain-badge"><span className="chain-dot" /> {demoMode ? "Simulated" : "Base Sepolia"}</span></div>
           {loading ? <Loading label="Reading environment" /> : healthError ? <ErrorBlock error={new Error(healthError)} /> : (
             <dl className="kv-ledger">
               <div><dt>Environment</dt><dd>{health?.environment ?? "Not reported"}</dd></div>
-              <div><dt>Chain</dt><dd>Base Sepolia · 84532</dd></div>
+              <div><dt>Chain</dt><dd>{demoMode ? "No real chain connection" : "Base Sepolia · 84532"}</dd></div>
               <div><dt>RPC status</dt><dd><StatusBadge status={health?.chain?.configured ? "configured" : health?.chain?.configured === false ? "unavailable" : "unknown"} /></dd></div>
               <div><dt>Transaction submission</dt><dd>{health?.chain?.submission ?? "Not reported"}</dd></div>
               <div><dt>Service health</dt><dd><StatusBadge status={health?.status ?? "unknown"} /></dd></div>
             </dl>
           )}
-          <p className="muted small">AEGIS is configured for Base Sepolia. Wallet balances and transaction states are only shown when returned by the API or chain.</p>
+          <p className="muted small">{demoMode ? "All values on this page are local sample data. API, RPC, bundler and wallet signing are disabled." : "AEGIS is configured for Base Sepolia. Wallet balances and transaction states are only shown when returned by the API or chain."}</p>
         </Panel>
 
         <Panel index={3} className="settings-wallets">
@@ -75,7 +77,7 @@ export function Settings() {
             <ul className="settings-wallet-list">
               {wallets.map((wallet) => {
                 const owner = wallet.owner_address ?? wallet.ownerAddress;
-                const explorer = explorerAddressUrl(owner);
+                const explorer = demoMode ? null : explorerAddressUrl(owner);
                 return <li key={wallet.id}><div><strong>{truncateMiddle(wallet.address, 10, 8)}</strong><code>{owner ?? "Owner not reported"}</code></div>{explorer ? <a href={explorer} target="_blank" rel="noreferrer" className="text-button">Owner on BaseScan ↗</a> : null}</li>;
               })}
             </ul>

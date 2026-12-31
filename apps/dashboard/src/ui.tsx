@@ -7,6 +7,8 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
+import { getAddress, type Address, type Hex, type EIP1193Provider } from "viem";
+import { getUserOperationHash } from "viem/account-abstraction";
 import { ApiError, apiRequest, errorMessage, prettyJson } from "./api";
 import { useRouter } from "./router";
 import { Link } from "./router";
@@ -211,6 +213,264 @@ export interface PreparedCall {
   to: string;
   value: string;
   data: string;
+}
+
+interface OwnerUserOperation {
+  sender: Address;
+  nonce: Hex;
+  factory?: Address;
+  factoryData?: Hex;
+  callData: Hex;
+  callGasLimit: Hex;
+  verificationGasLimit: Hex;
+  preVerificationGas: Hex;
+  maxFeePerGas: Hex;
+  maxPriorityFeePerGas: Hex;
+  signature: Hex;
+}
+
+interface OwnerUserOperationPreparation {
+  walletId: string;
+  ownerAddress: Address;
+  chainId: number;
+  entryPoint: Address;
+  transactionId: string | null;
+  deployment: string;
+  userOperation: OwnerUserOperation;
+}
+
+interface OwnerUserOperationReceipt {
+  status?: string;
+  receipt?: string;
+  transactionHash?: string;
+  confirmations?: string;
+  finalized?: boolean;
+}
+
+function operationHash(operation: OwnerUserOperation, entryPoint: Address, chainId: number): Hex {
+  return getUserOperationHash({
+    userOperation: {
+      ...operation,
+      nonce: BigInt(operation.nonce),
+      callGasLimit: BigInt(operation.callGasLimit),
+      verificationGasLimit: BigInt(operation.verificationGasLimit),
+      preVerificationGas: BigInt(operation.preVerificationGas),
+      maxFeePerGas: BigInt(operation.maxFeePerGas),
+      maxPriorityFeePerGas: BigInt(operation.maxPriorityFeePerGas),
+    },
+    entryPointAddress: entryPoint,
+    entryPointVersion: "0.7",
+    chainId,
+  });
+}
+
+function paddedGas(value: Hex): Hex {
+  const gas = BigInt(value);
+  return `0x${((gas * 120n) / 100n + 1_000n).toString(16)}`;
+}
+
+async function assertConnectedOwner(
+  provider: EIP1193Provider,
+  ownerAddress: Address,
+  chainId: number,
+  requestAccess: boolean,
+): Promise<void> {
+  const [accountsResult, chainResult] = await Promise.all([
+    provider.request({ method: requestAccess ? "eth_requestAccounts" : "eth_accounts" }),
+    provider.request({ method: "eth_chainId" }),
+  ]);
+  if (typeof chainResult !== "string" || !/^0x[0-9a-f]+$/i.test(chainResult) || Number(BigInt(chainResult)) !== chainId) {
+    throw new Error(`Switch the connected wallet to chain ${chainId} before signing.`);
+  }
+  if (!Array.isArray(accountsResult) || !accountsResult.some((account) =>
+    typeof account === "string" && /^0x[0-9a-fA-F]{40}$/.test(account) && getAddress(account) === getAddress(ownerAddress),
+  )) {
+    throw new Error("Connect the owner account for this Aegis wallet before signing.");
+  }
+}
+
+async function signOwnerUserOperation(
+  provider: EIP1193Provider,
+  ownerAddress: Address,
+  entryPoint: Address,
+  chainId: number,
+  operation: OwnerUserOperation,
+): Promise<Hex> {
+  await assertConnectedOwner(provider, ownerAddress, chainId, true);
+  const hash = operationHash(operation, entryPoint, chainId);
+  const signature: unknown = await provider.request({ method: "eth_sign", params: [ownerAddress, hash] });
+  if (typeof signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(signature)) {
+    throw new Error("The wallet did not return a 65-byte raw UserOperation signature. No operation was submitted.");
+  }
+  return signature as Hex;
+}
+
+export function OwnerUserOperationDialog({
+  open,
+  onClose,
+  walletId,
+  ownerAddress,
+  call,
+  transactionId,
+  contextNote,
+  onSubmitted,
+  title = "Sign and submit owner operation",
+}: {
+  open: boolean;
+  onClose: () => void;
+  walletId: string;
+  ownerAddress: string;
+  call: PreparedCall | null;
+  transactionId?: string;
+  contextNote?: string;
+  onSubmitted?: () => void;
+  title?: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [userOpHash, setUserOpHash] = useState("");
+  const [receipt, setReceipt] = useState<OwnerUserOperationReceipt | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setBusy(false);
+      setError("");
+      setUserOpHash("");
+      setReceipt(null);
+    }
+  }, [open, walletId, call?.data]);
+
+  async function syncReceipt(hash: string): Promise<OwnerUserOperationReceipt> {
+    const result = await apiRequest<OwnerUserOperationReceipt>(`/userops/${encodeURIComponent(hash)}/sync`, {
+      method: "POST",
+      body: "{}",
+    });
+    setReceipt(result);
+    return result;
+  }
+
+  async function signAndSubmit() {
+    setError("");
+    setBusy(true);
+    try {
+      if (!call) throw new Error("No prepared owner call is available.");
+      if (!/^0x[0-9a-fA-F]{40}$/.test(ownerAddress)) throw new Error("The wallet owner address is invalid.");
+      const provider = window.ethereum;
+      if (!provider) throw new Error("No browser wallet was detected. Connect the owner wallet to continue.");
+      const prepared = await apiRequest<OwnerUserOperationPreparation>(`/wallets/${encodeURIComponent(walletId)}/userops/prepare`, {
+        method: "POST",
+        body: JSON.stringify({ call, ...(transactionId ? { transactionId } : {}) }),
+      });
+      let operation = prepared.userOperation;
+      let signed = false;
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        operation = {
+          ...operation,
+          signature: await signOwnerUserOperation(
+            provider, prepared.ownerAddress, prepared.entryPoint, prepared.chainId, operation,
+          ),
+        };
+        const estimate = await apiRequest<{ gas: Pick<OwnerUserOperation, "callGasLimit" | "verificationGasLimit" | "preVerificationGas"> }>(
+          "/gateway/userop/estimate",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              walletId,
+              chainId: prepared.chainId,
+              entryPoint: prepared.entryPoint,
+              userOperation: operation,
+            }),
+          },
+        );
+        const nextGas = {
+          callGasLimit: paddedGas(estimate.gas.callGasLimit),
+          verificationGasLimit: paddedGas(estimate.gas.verificationGasLimit),
+          preVerificationGas: paddedGas(estimate.gas.preVerificationGas),
+        };
+        if (nextGas.callGasLimit === operation.callGasLimit &&
+            nextGas.verificationGasLimit === operation.verificationGasLimit &&
+            nextGas.preVerificationGas === operation.preVerificationGas) {
+          signed = true;
+          break;
+        }
+        operation = { ...operation, ...nextGas, signature: "0x" };
+      }
+      if (!signed) throw new Error("The bundler gas estimate did not stabilize. Nothing was relayed; try again.");
+
+      await assertConnectedOwner(provider, prepared.ownerAddress, prepared.chainId, false)
+        .catch(() => { throw new Error("The wallet account or network changed before relay. Nothing was submitted."); });
+      const submitted = await apiRequest<{ userOpHash: string; status: string }>("/gateway/userop", {
+        method: "POST",
+        body: JSON.stringify({
+          walletId,
+          chainId: prepared.chainId,
+          entryPoint: prepared.entryPoint,
+          ...(prepared.transactionId ? { transactionId: prepared.transactionId } : {}),
+          userOperation: operation,
+        }),
+      });
+      setUserOpHash(submitted.userOpHash);
+      onSubmitted?.();
+
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          const current = await syncReceipt(submitted.userOpHash);
+          if (current.status === "confirmed" || current.status === "failed") break;
+        } catch {
+          // Receipt sync can be temporarily unavailable; keep the submitted hash visible for manual retry.
+          break;
+        }
+        if (attempt < 4) await new Promise((resolve) => window.setTimeout(resolve, 3_000));
+      }
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal open={open} onClose={busy ? () => undefined : onClose} title={title}>
+      <div className="dialog-stack">
+        {call && (
+          <>
+            <Alert kind="info">Review this call carefully. Your browser wallet signs the raw ERC-4337 UserOperation hash; the owner private key never leaves your wallet.</Alert>
+            {contextNote && <p className="muted">{contextNote}</p>}
+            <dl className="kv-ledger">
+              <div><dt>Wallet</dt><dd><code className="break-all">{walletId}</code></dd></div>
+              <div><dt>Owner</dt><dd><code className="break-all">{ownerAddress}</code></dd></div>
+              <div><dt>Call target</dt><dd><code className="break-all">{call.to}</code></dd></div>
+              <div><dt>Value (wei)</dt><dd className="num">{call.value}</dd></div>
+              <div><dt>Call data</dt><dd><code className="break-all calldata">{call.data}</code></dd></div>
+            </dl>
+          </>
+        )}
+        {error && <Alert>{error}</Alert>}
+        {userOpHash && (
+          <>
+            <Alert kind={receipt?.status === "confirmed" ? "success" : receipt?.status === "failed" ? "error" : "info"}>
+              {receipt?.status === "confirmed" ? "UserOperation confirmed after the API verified the chain receipt." :
+                receipt?.status === "failed" ? "The API verified a failed chain receipt." :
+                  `UserOperation ${receipt?.status ?? "submitted"}; confirmation is not yet verified.`}
+            </Alert>
+            <dl className="kv-ledger">
+              <div><dt>UserOperation hash</dt><dd><code className="break-all">{userOpHash}</code></dd></div>
+              {receipt?.transactionHash && <div><dt>Transaction</dt><dd><code className="break-all">{receipt.transactionHash}</code></dd></div>}
+              {receipt?.confirmations && <div><dt>Confirmations</dt><dd className="num">{receipt.confirmations}</dd></div>}
+            </dl>
+            <button className="button button-secondary" type="button" disabled={busy} onClick={() => void syncReceipt(userOpHash).catch((syncError: unknown) => setError(errorMessage(syncError)))}>
+              Check receipt again
+            </button>
+          </>
+        )}
+        {!userOpHash && (
+          <button className="button button-primary" type="button" disabled={busy || !call} onClick={() => void signAndSubmit()}>
+            {busy ? "Signing, estimating, and relaying…" : "Sign and submit"}
+          </button>
+        )}
+      </div>
+    </Modal>
+  );
 }
 
 export function OwnerSignDialog({

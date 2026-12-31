@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ApiError, apiRequest, errorMessage, formatAtomic, shortAddress } from "../api";
 import type { Agent } from "../types";
 import { useAppData } from "../appdata";
-import { Alert, CopyButton, Empty, ErrorBlock, Loading, Modal, OwnerSignDialog, PageHeader, Panel, StatusBadge, type PreparedCall } from "../ui";
+import { Alert, CopyButton, Empty, ErrorBlock, Loading, Modal, OwnerUserOperationDialog, PageHeader, Panel, StatusBadge, type PreparedCall } from "../ui";
 import { Link } from "../router";
 import { explorerTxUrl, formatTimestamp, randomHexCredential, truncateMiddle } from "../format";
+import { isDemoMode } from "../demo";
 
 interface CreateAgentBody {
   walletId: string;
@@ -208,6 +209,7 @@ function CreateAgentDialog({ open, onClose, onCreated, wallets }: { open: boolea
 
 export function Agents() {
   const { wallets, walletsLoading, walletsError } = useAppData();
+  const demoMode = isDemoMode();
   const [agents, setAgents] = useState<Agent[] | null>(null);
   const [agentsError, setAgentsError] = useState("");
   const [createFor, setCreateFor] = useState<string | null>(null);
@@ -241,9 +243,9 @@ export function Agents() {
     <div className="page">
       <PageHeader
         title="Agents"
-        description="Create agents that work inside an owner-authorized wallet and its on-chain policy."
+        description={demoMode ? "Browse the sample agents available to local task templates. No agent service is connected in this browser preview." : "Create agents that work inside an owner-authorized wallet and its on-chain policy."}
         actions={
-          <button
+          demoMode && wallets[0] ? <Link className="button button-primary" to="/tasks">Assign a task</Link> : <button
             className="button button-primary"
             type="button"
             disabled={wallets.length === 0}
@@ -277,7 +279,7 @@ export function Agents() {
               <Panel key={walletId || index} index={index + 1}>
                 <div className="panel-top">
                   <h2>{wallet ? <code title={wallet.address}>{truncateMiddle(wallet.address, 10, 8)}</code> : <span className="muted">Wallet {shortAddress(walletId)}</span>}</h2>
-                  <button className="text-button" type="button" onClick={() => setCreateFor(walletId)}>Create agent</button>
+                  {demoMode ? <Link className="text-button" to="/tasks">Assign a task</Link> : <button className="text-button" type="button" onClick={() => setCreateFor(walletId)}>Create agent</button>}
                 </div>
                 <div className="table-wrap">
                   <table>
@@ -307,7 +309,7 @@ export function Agents() {
       {walletsLoading && <Panel><Loading label="Loading wallets" /></Panel>}
 
       <CreateAgentDialog
-        open={createFor !== null}
+        open={!demoMode && createFor !== null}
         onClose={() => setCreateFor(null)}
         onCreated={loadAgents}
         wallets={wallets.map((wallet) => ({ id: wallet.id, address: wallet.address, deployment_status: wallet.deployment_status ?? wallet.deploymentStatus ?? null }))}
@@ -317,6 +319,8 @@ export function Agents() {
 }
 
 export function AgentDetail({ agentId }: { agentId: string }) {
+  const demoMode = isDemoMode();
+  const { wallets } = useAppData();
   const [agent, setAgent] = useState<Agent | null>(null);
   const [agentError, setAgentError] = useState("");
   const [agentLoading, setAgentLoading] = useState(true);
@@ -367,6 +371,12 @@ export function AgentDetail({ agentId }: { agentId: string }) {
 
   async function revoke() {
     if (!agent) return;
+    const walletId = agent.wallet_id ?? agent.walletId ?? "";
+    const wallet = wallets.find((entry) => entry.id === walletId);
+    if (!wallet?.owner_address && !wallet?.ownerAddress) {
+      setRevokeError("The wallet owner address is unavailable. Refresh the wallet list before preparing revocation.");
+      return;
+    }
     setRevokeBusy(true);
     setRevokeError("");
     try {
@@ -421,8 +431,8 @@ export function AgentDetail({ agentId }: { agentId: string }) {
             {agent.died_at && <div><dt>Died</dt><dd>{formatTimestamp(agent.died_at)}{agent.death_cause ? ` · ${agent.death_cause}` : ""}</dd></div>}
           </dl>
           <div className="row-actions">
-            <button className="button button-danger" type="button" disabled={revokeBusy} onClick={() => void revoke()}>
-              {revokeBusy ? "Preparing…" : "Revoke session key"}
+            <button className="button button-danger" type="button" disabled={demoMode || revokeBusy} onClick={() => void revoke()}>
+              {demoMode ? "Revoke unavailable in demo" : revokeBusy ? "Preparing…" : "Revoke session key"}
             </button>
           </div>
           {revokeError && <Alert>{revokeError}</Alert>}
@@ -474,9 +484,12 @@ export function AgentDetail({ agentId }: { agentId: string }) {
         </Panel>
       </div>
 
-      <OwnerSignDialog
+      <OwnerUserOperationDialog
         open={revokeOpen}
         onClose={() => { setRevokeOpen(false); setRevokeError(""); }}
+        walletId={agent?.wallet_id ?? agent?.walletId ?? ""}
+        ownerAddress={wallets.find((entry) => entry.id === (agent?.wallet_id ?? agent?.walletId))?.owner_address ??
+          wallets.find((entry) => entry.id === (agent?.wallet_id ?? agent?.walletId))?.ownerAddress ?? ""}
         call={revokeCall}
         title="Revoke session key"
         contextNote="Revocation takes effect only after the confirmed KeyRevoked event. Until then the key can still sign user operations."
