@@ -16,6 +16,26 @@ import { Settings } from "./pages/Settings";
 import { Link } from "./router";
 import { Alert } from "./ui";
 
+const PAGE_TITLES: Array<[string, string]> = [
+  ["/overview", "Overview"],
+  ["/wallets", "Wallets"],
+  ["/agents", "Agents"],
+  ["/tasks", "Tasks"],
+  ["/transactions", "Transactions"],
+  ["/approvals", "Approvals"],
+  ["/security", "Security"],
+  ["/arena", "Arena"],
+  ["/settings", "Settings"],
+  ["/login", "Sign in"],
+];
+
+function pageTitle(path: string): string {
+  const base = "AEGIS — Agent Financial Control";
+  if (path === "/") return base;
+  const match = PAGE_TITLES.find(([prefix]) => path === prefix || path.startsWith(`${prefix}/`));
+  return match ? `${match[1]} · AEGIS` : base;
+}
+
 function SessionLoading() {
   return (
     <main className="loading-page" role="status" aria-live="polite">
@@ -43,6 +63,10 @@ function ProtectedPage({ children }: { children: ReactNode }) {
 function Application() {
   const { authStatus, authError } = useAppData();
   const { path, navigate } = useRouter();
+
+  useEffect(() => {
+    document.title = pageTitle(path);
+  }, [path]);
 
   useEffect(() => {
     if (path === "/demo") navigate("/overview", { replace: true });
